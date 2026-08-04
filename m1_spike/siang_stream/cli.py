@@ -76,6 +76,7 @@ def main():
 
     t_start = time.perf_counter()
     last_printed = ""
+    peak_buf_samples = [0]
     try:
         while True:
             mic.poll()
@@ -87,6 +88,17 @@ def main():
 
             buf = mic.snapshot()
             session.tick(buf)
+
+            # Every commit shrinks window_start_sample's *meaning* (it's an offset into
+            # `buf`) but not `buf` itself -- without this, mic.buf / the file-replay buffer
+            # grows for the entire session length even though committed audio is never
+            # decoded again. Trim it out here so peak memory is bounded by max-window-s
+            # (~1-2 MB), not by dictation length.
+            if session.window_start_sample > 0:
+                mic.reset_buffer_from(session.window_start_sample)
+                session.window_start_sample = 0
+
+            peak_buf_samples[0] = max(peak_buf_samples[0], len(buf))
 
             live = session.committed_text + session.provisional_text
             if live != last_printed:
@@ -107,9 +119,9 @@ def main():
         pass
 
     mic.stop()
-    full_audio = mic.snapshot()
-    print("\n[siang-m1] finalizing full-utterance decode...", file=sys.stderr)
-    final_text = session.finalize(full_audio)
+    open_tail_audio = mic.snapshot()  # only the still-open window; prior segments already committed
+    print("\n[siang-m1] finalizing open-tail decode...", file=sys.stderr)
+    final_text = session.finalize(open_tail_audio)
 
     print("\n=== STREAMED (preview) ===")
     print(session.committed_text + session.provisional_text)
@@ -118,7 +130,8 @@ def main():
 
     print(
         f"\n[siang-m1] decodes={session.decode_count} dropped_ticks={session.dropped_ticks} "
-        f"first_partial_ms={session.first_partial_latency_ms}",
+        f"first_partial_ms={session.first_partial_latency_ms} "
+        f"peak_buf_s={peak_buf_samples[0]/16000:.1f} (bounded by --max-window-s={args.max_window_s})",
         file=sys.stderr,
     )
 

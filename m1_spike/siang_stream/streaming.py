@@ -15,6 +15,12 @@ import numpy as np
 
 from .asr_backend import ASRBackend
 
+# Whisper's feature extractor STFT-pads by 200 samples on each side; anything shorter
+# than that fails with a padding-size error. Give it real margin rather than decoding
+# right at the edge -- this only matters for a few hundred ms right after a commit,
+# before enough new audio has accumulated to be worth decoding anyway.
+MIN_WINDOW_SAMPLES = int(0.2 * 16000)
+
 
 @dataclass
 class StreamingConfig:
@@ -81,13 +87,13 @@ class StreamingSession:
             return False
 
         window = audio_buf[self.window_start_sample :]
-        if len(window) == 0:
+        if len(window) < MIN_WINDOW_SAMPLES:
             return False
 
         if len(window) / 16000.0 > self.cfg.max_window_s:
             self._commit_and_slide(window)
             window = audio_buf[self.window_start_sample :]
-            if len(window) == 0:
+            if len(window) < MIN_WINDOW_SAMPLES:
                 return False
 
         self._decoding = True
@@ -125,12 +131,21 @@ class StreamingSession:
 
         return True
 
-    def finalize(self, full_audio: np.ndarray) -> str:
-        """Full clean re-decode of the complete utterance at hotkey release / session end (§9.4)."""
-        if len(full_audio) == 0:
-            return self.committed_text
-        result = self.backend.decode(full_audio, context=self.dictionary_context, language=self.language)
-        return result.text
+    def finalize(self, open_tail_audio: np.ndarray) -> str:
+        """
+        Clean re-decode of the still-open tail window at hotkey release / session end (§9.4).
+
+        NOT a full-session re-decode: every prior segment was already hard-committed via
+        _commit_and_slide's clean decode, and its audio was freed from the buffer at that
+        point (see StreamingSession.window_start_sample / the caller's buffer-trim loop).
+        Re-decoding the whole session here would defeat that memory bound and get slower
+        without limit as a dictation runs longer.
+        """
+        if len(open_tail_audio) < MIN_WINDOW_SAMPLES:
+            return self.committed_text + self.provisional_text
+        result = self.backend.decode(open_tail_audio, context=self._build_context(), language=self.language)
+        remainder = result.text[len(self.window_committed_text) :]
+        return self.committed_text + remainder
 
     def _compute_agreement(self, hyp: str) -> str:
         """Token-level longest-common-prefix over the last `agreement_depth` hypotheses."""

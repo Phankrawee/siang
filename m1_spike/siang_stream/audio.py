@@ -184,3 +184,7 @@ class FileReplayStream:
     def snapshot(self) -> np.ndarray:
         with self._buf_lock:
             return self.buf.copy()
+
+    def reset_buffer_from(self, sample_index: int):
+        with self._buf_lock:
+            self.buf = self.buf[sample_index:]
