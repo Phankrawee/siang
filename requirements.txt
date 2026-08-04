@@ -1,0 +1,4 @@
+qwen-asr
+sounddevice
+onnxruntime
+numpy

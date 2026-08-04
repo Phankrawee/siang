@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+models/
+*.wav
+*.mp3
+*.log
+hf_cache/
+m1_spike/fixtures/
+m1_spike/runs/
