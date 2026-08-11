@@ -26,9 +26,9 @@ impl Sidecar {
     /// Spawns `python -m siang_stream.sidecar` in `python_cwd` and blocks until it
     /// reports READY (model loaded + warmed up). stderr is inherited so the
     /// sidecar's own progress/timing logs show up in this terminal.
-    pub fn spawn(python_cwd: &str, tier: &str) -> std::io::Result<Self> {
+    pub fn spawn(python_cwd: &str, tier: &str, source: &str) -> std::io::Result<Self> {
         let mut child = Command::new("python")
-            .args(["-m", "siang_stream.sidecar", "--tier", tier])
+            .args(["-m", "siang_stream.sidecar", "--tier", tier, "--source", source])
             .current_dir(python_cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

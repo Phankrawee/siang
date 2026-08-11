@@ -27,8 +27,14 @@ import time
 import numpy as np
 
 from .asr_backend import TransformersCudaBackend
-from .audio import MicStream, VADConfig
+from .audio import MicStream, SystemAudioStream, VADConfig
 from .streaming import StreamingConfig, StreamingSession
+
+
+def make_stream(source: str):
+    if source == "system":
+        return SystemAudioStream(vad=VADConfig())
+    return MicStream(vad=VADConfig())
 
 
 def stdin_reader(q: "queue.Queue[str]"):
@@ -40,8 +46,8 @@ def stdin_reader(q: "queue.Queue[str]"):
 
 
 def run_one_utterance(backend, tokenizer, cfg, args, cmd_q: "queue.Queue[str]"):
-    """Capture mic audio until a STOP/QUIT arrives, then return (final_text, quit_requested)."""
-    mic = MicStream(vad=VADConfig())
+    """Capture audio until a STOP/QUIT arrives, then return (final_text, quit_requested)."""
+    mic = make_stream(args.source)
     mic.start()
     session = StreamingSession(
         backend, tokenizer, dictionary_context=args.context, language=args.language, config=cfg
@@ -98,8 +104,15 @@ def main():
     p.add_argument("--max-window-s", type=float, default=22.0)
     p.add_argument("--silence-commit-ms", type=float, default=700)
     p.add_argument("--agreement-depth", type=int, default=2)
+    p.add_argument(
+        "--source",
+        choices=["mic", "system"],
+        default="mic",
+        help="mic = microphone (default). system = WASAPI loopback of speaker output (PRD FR-2.2).",
+    )
     args = p.parse_args()
 
+    print(f"[sidecar] source={args.source}", file=sys.stderr, flush=True)
     print(f"[sidecar] loading Qwen3-ASR-{args.tier} on CUDA...", file=sys.stderr, flush=True)
     backend = TransformersCudaBackend(tier=args.tier)
     print(f"[sidecar] model loaded in {backend.load_ms:.0f} ms, VRAM {backend.vram_mb():.0f} MB", file=sys.stderr, flush=True)

@@ -560,12 +560,18 @@ fn main() -> windows::core::Result<()> {
         .and_then(|pos| args.get(pos + 1))
         .cloned()
         .unwrap_or_else(|| "0.6B".to_string());
+    let source = args
+        .iter()
+        .position(|a| a == "--source")
+        .and_then(|pos| args.get(pos + 1))
+        .cloned()
+        .unwrap_or_else(|| "mic".to_string());
 
     if no_sidecar {
         eprintln!("[hotkey] --no-sidecar: hotkey+injection only, alternating test payload on release");
     } else {
-        eprintln!("[hotkey] spawning ASR sidecar (cwd={sidecar_cwd}, tier={tier})...");
-        match Sidecar::spawn(&sidecar_cwd, &tier) {
+        eprintln!("[hotkey] spawning ASR sidecar (cwd={sidecar_cwd}, tier={tier}, source={source})...");
+        match Sidecar::spawn(&sidecar_cwd, &tier, &source) {
             Ok(sc) => *SIDECAR.lock().unwrap() = Some(sc),
             Err(e) => {
                 eprintln!("[hotkey] failed to start sidecar ({e}) -- falling back to test payload on release");
