@@ -1,0 +1,316 @@
+/* Design tokens -- PRD §8.4, verbatim */
+:root {
+  --bg-base: #0e0e10;
+  --bg-elevated: #17171a;
+  --bg-overlay: rgba(20, 20, 22, 0.72);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1a8;
+  --text-tertiary: #6e6e76;
+  --accent: #6e7bff;
+  --accent-muted: rgba(110, 123, 255, 0.16);
+  --success: #34c77b;
+  --warning: #e5a23d;
+  --error: #e5484d;
+  --radius-pill: 22px;
+  --radius-card: 12px;
+  --radius-expanded: 16px; /* §8.2: expanded-with-text state uses 16px, not --radius-card */
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, "SF Pro", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  /* This page is previewed standalone in a regular browser too (for design
+     iteration); the demo harness below fakes a dark backdrop there. In the
+     real Tauri window the body stays transparent and the desktop shows through. */
+}
+
+/* ================= THE PILL ================= */
+
+.pill {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translate(-50%, 0) scale(1);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  width: 180px;
+  height: 44px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-overlay);
+  backdrop-filter: blur(20px) saturate(1.3);
+  -webkit-backdrop-filter: blur(20px) saturate(1.3);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+  transition:
+    width var(--dur-base) var(--ease),
+    height var(--dur-base) var(--ease),
+    border-radius var(--dur-base) var(--ease),
+    opacity var(--dur-base) var(--ease),
+    transform var(--dur-base) var(--ease),
+    background-color var(--dur-base) var(--ease);
+}
+
+/* Click-through vs interactive is enforced natively (set_ignore_cursor_events),
+   this is just the visual cue that matches: no pointer affordances while idle. */
+.pill[data-state="hidden"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 0) scale(0.96);
+}
+
+.pill[data-state="arming"] {
+  opacity: 1;
+  animation: arm-in var(--dur-fast) var(--ease);
+}
+@keyframes arm-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.pill[data-state="listening"] {
+  opacity: 1;
+}
+
+.pill[data-state="transcribing"],
+.pill[data-state="processing"] {
+  opacity: 1;
+  width: var(--expanded-width, 480px);
+  height: var(--expanded-height, 64px);
+  border-radius: var(--radius-expanded);
+  align-items: flex-start;
+  padding: 14px 16px;
+}
+
+.pill[data-state="success"] {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  padding: 0;
+  justify-content: center;
+}
+
+.pill[data-state="error"] {
+  background: #3a1d1d;
+  width: var(--expanded-width, 420px);
+  height: 44px;
+}
+
+.pill[data-state="muted"] {
+  width: 220px;
+  height: 44px;
+}
+
+/* ================= WAVEFORM ================= */
+
+.waveform {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  flex-shrink: 0;
+  transition: width var(--dur-base) var(--ease);
+}
+.pill[data-state="listening"] .waveform {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+}
+.pill[data-state="transcribing"] .waveform,
+.pill[data-state="processing"] .waveform {
+  display: flex;
+  width: 48px;
+  height: 20px;
+  margin-top: 2px;
+}
+
+.bar {
+  width: 3px;
+  border-radius: 1.5px;
+  background: var(--accent);
+  height: 4px;
+  transition: height 60ms linear;
+}
+
+/* ================= PROCESSING (indeterminate line) ================= */
+
+.processing-line {
+  display: none;
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+.pill[data-state="processing"] .processing-line {
+  display: block;
+}
+.processing-line::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -40%;
+  width: 40%;
+  height: 100%;
+  background: var(--accent);
+  animation: indeterminate 1.1s ease-in-out infinite;
+}
+@keyframes indeterminate {
+  0% {
+    left: -40%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+/* ================= TEXT ================= */
+
+.text-area {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  max-height: 168px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.pill[data-state="transcribing"] .text-area,
+.pill[data-state="processing"] .text-area {
+  display: block;
+}
+
+.committed {
+  color: var(--text-primary);
+  font-weight: 400;
+}
+.provisional {
+  color: var(--text-primary);
+  opacity: 0.45;
+  /* explicitly NOT italic -- italic Thai renders poorly and can shift tone-mark
+     positioning in many fonts (§8.2) */
+  font-style: normal;
+}
+
+/* Thai runs get their own font stack + larger size/line-height so stacked
+   vowels and tone marks don't clip against the English metrics (§8.2's "single
+   most common Thai UI defect"). Applied via a span the JS wraps Thai-detected
+   segments in, rather than a lang-attribute selector, since committed/provisional
+   text is often mixed-script within one line. */
+.thai {
+  font-family: "IBM Plex Sans Thai Looped", "Noto Sans Thai", "Leelawadee UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.7;
+  text-transform: none;
+}
+
+/* ================= SUCCESS / ERROR / MUTED ================= */
+
+.success-check {
+  display: none;
+  color: var(--success);
+  font-size: 18px;
+}
+.pill[data-state="success"] .success-check {
+  display: block;
+  animation: pop var(--dur-fast) var(--ease);
+}
+@keyframes pop {
+  from {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.error-text {
+  display: none;
+  color: var(--text-primary);
+  font-size: 13px;
+  padding: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pill[data-state="error"] .error-text {
+  display: block;
+}
+
+.muted-note {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.pill[data-state="muted"] .muted-note {
+  display: flex;
+}
+.muted-glyph {
+  position: relative;
+  font-size: 15px;
+}
+.muted-slash {
+  position: absolute;
+  left: -2px;
+  top: 50%;
+  width: 20px;
+  height: 1.5px;
+  background: var(--text-secondary);
+  transform: translateY(-50%) rotate(-45deg);
+}
+
+/* ================= CANCEL BUTTON ================= */
+
+.cancel-btn {
+  display: none;
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  line-height: 1;
+}
+.cancel-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--text-primary);
+}
+.pill[data-state="transcribing"] .cancel-btn,
+.pill[data-state="processing"] .cancel-btn {
+  display: block;
+}

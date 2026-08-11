@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>siang</title>
+    <script type="module" src="/main.js" defer></script>
+  </head>
+  <body>
+    <div id="pill" class="pill" data-state="hidden" data-tauri-drag-region>
+      <div class="waveform" id="waveform" aria-hidden="true"></div>
+
+      <div class="text-area" id="textArea">
+        <span class="committed" id="committedText"></span><span
+          class="provisional"
+          id="provisionalText"
+        ></span>
+      </div>
+
+      <div class="processing-line" id="processingLine"></div>
+
+      <div class="success-check" id="successCheck">✓</div>
+
+      <div class="error-text" id="errorText"></div>
+
+      <div class="muted-note" id="mutedNote">
+        <span class="muted-glyph">🎙</span><span class="muted-slash"></span>
+        <span id="mutedLabel">No audio detected</span>
+      </div>
+
+      <button class="cancel-btn" id="cancelBtn" title="Cancel" aria-label="Cancel">✕</button>
+    </div>
+  </body>
+</html>
