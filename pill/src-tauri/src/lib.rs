@@ -10,20 +10,10 @@ mod sidecar;
 
 use tauri::Manager;
 
-// The native window is always the full expanded size (tauri.conf.json) --
-// the pill's *visual* idle size (180x44, §8.2) is achieved by CSS inside a
-// transparent window, not by resizing the OS window. Centering math must use
-// this window size, not the idle pill size, or the window (and the pill
-// centered within it via CSS) ends up off-screen-center.
-const PILL_WINDOW_WIDTH: f64 = 720.0;
-const PILL_WINDOW_HEIGHT: f64 = 200.0;
-const BOTTOM_MARGIN: f64 = 32.0;
-// SPI_GETWORKAREA's coordinate space didn't reliably line up with Tauri's own
-// monitor().position()/size() on this multi-monitor, mixed-DPI setup (produced
-// wildly-off window placement) -- rather than fight that coordinate-space
-// mismatch, use Tauri's own monitor API consistently end to end and just
-// reserve a heuristic taskbar allowance instead of querying the real work area.
-const TASKBAR_ALLOWANCE: f64 = 48.0;
+// Physical-pixel gap above the taskbar-excluded work area (§8.2's "32px above
+// the bottom edge"). Left un-scaled/approximate -- the point of the rewrite
+// below is to get x/y right, this is a small cosmetic margin.
+const BOTTOM_MARGIN_PX: f64 = 40.0;
 
 #[tauri::command]
 fn set_click_through(window: tauri::WebviewWindow, ignore: bool) -> Result<(), String> {
@@ -58,32 +48,54 @@ fn harden_window(window: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "windows"))]
 fn harden_window(_window: &tauri::WebviewWindow) {}
 
+/// Rewritten after the first attempt (Tauri's monitor API mixed with a
+/// SPI_GETWORKAREA call) was never actually confirmed on a real screen and
+/// the user reported seeing no window at all on a 4-monitor mixed-DPI rig.
+/// This version stays in ONE coordinate system throughout -- raw Win32
+/// physical pixels -- instead of mixing Tauri's monitor API (whose scale
+/// reporting didn't line up) with a separate Win32 work-area query. It also
+/// targets the monitor under the *cursor*, not "the primary monitor", since
+/// on an unusual multi-monitor layout "primary" is not a safe proxy for
+/// "the screen the user is actually looking at".
+#[cfg(target_os = "windows")]
 fn position_bottom_center(window: &tauri::WebviewWindow) {
-    let scale = window.scale_factor().unwrap_or(1.0);
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-    // primary_monitor() first for predictable placement on launch; current_monitor()
-    // as a fallback (its meaning before the window has ever been positioned varies
-    // by platform, so it's not the primary choice here).
-    let monitor = window
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.current_monitor().ok().flatten());
+    let size = window.inner_size().unwrap_or(tauri::PhysicalSize::new(720, 200));
+    let (win_w, win_h) = (size.width as f64, size.height as f64);
 
-    let (mon_x, mon_y, mon_w, mon_h) = match monitor {
-        Some(m) => {
-            let p = m.position();
-            let s = m.size();
-            (p.x as f64, p.y as f64, s.width as f64, s.height as f64)
-        }
-        None => (0.0, 0.0, 1920.0, 1080.0),
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+
+    let work: RECT = unsafe {
+        let hmon = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(hmon, &mut mi);
+        mi.rcWork // excludes the taskbar already, unlike rcMonitor
     };
 
-    let x = mon_x + (mon_w - PILL_WINDOW_WIDTH * scale) / 2.0;
-    let y = mon_y + mon_h - PILL_WINDOW_HEIGHT * scale - (BOTTOM_MARGIN + TASKBAR_ALLOWANCE) * scale;
+    let work_w = (work.right - work.left) as f64;
+    let x = work.left as f64 + (work_w - win_w) / 2.0;
+    let y = work.bottom as f64 - win_h - BOTTOM_MARGIN_PX;
+
+    eprintln!(
+        "[pill] cursor=({},{}) work_area={{left:{},top:{},right:{},bottom:{}}} window_size={win_w}x{win_h} -> placing at ({x},{y})",
+        cursor.x, cursor.y, work.left, work.top, work.right, work.bottom
+    );
 
     let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    let hwnd_dbg: HWND = window.hwnd().map(|h| HWND(h.0 as *mut _)).unwrap_or(HWND(std::ptr::null_mut()));
+    eprintln!("[pill] hwnd={hwnd_dbg:?}");
 }
+
+#[cfg(not(target_os = "windows"))]
+fn position_bottom_center(_window: &tauri::WebviewWindow) {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -100,7 +112,7 @@ pub fn run() {
 
             // Relative to pill/src-tauri (this process's cwd under `tauri dev`/the
             // built exe's directory): ../../m1_spike is siang/m1_spike.
-            hook::install(app.handle().clone(), "../../m1_spike".to_string(), "0.6B".to_string(), "mic".to_string());
+            hook::install(app.handle().clone(), "../../m1_spike".to_string(), "1.7B".to_string(), "mic".to_string());
 
             Ok(())
         })

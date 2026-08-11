@@ -44,7 +44,10 @@ fn now_ms() -> u32 {
 
 fn emit<P: Serialize + Clone>(event: &str, payload: P) {
     if let Some(app) = APP_HANDLE.get() {
-        let _ = app.emit(event, payload);
+        match app.emit(event, payload) {
+            Ok(()) => eprintln!("[hook] emitted {event}"),
+            Err(e) => eprintln!("[hook] FAILED to emit {event}: {e}"),
+        }
     } else {
         eprintln!("[hook] no AppHandle yet, dropped event {event}");
     }

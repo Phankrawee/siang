@@ -171,11 +171,17 @@ if (window.__TAURI__) {
   // actual recording state, not the demo. No auto-cycle, no D-key demo here;
   // this is the real app.
   const { listen } = window.__TAURI__.event;
-  listen("siang-listening", () => window.siangPill.listening());
-  listen("siang-processing", () => window.siangPill.processing());
-  listen("siang-success", (e) => window.siangPill.success(e.payload));
-  listen("siang-error", (e) => window.siangPill.error(e.payload));
-  listen("siang-hidden", () => window.siangPill.hide());
+  const wire = (name, handler) =>
+    listen(name, (e) => {
+      console.log(`[siang] received ${name}`, e.payload);
+      handler(e);
+    });
+  wire("siang-listening", () => window.siangPill.listening());
+  wire("siang-processing", () => window.siangPill.processing());
+  wire("siang-success", (e) => window.siangPill.success(e.payload));
+  wire("siang-error", (e) => window.siangPill.error(e.payload));
+  wire("siang-hidden", () => window.siangPill.hide());
+  console.log("[siang] real event listeners attached");
 } else {
   // Previewed standalone in a plain browser tab (no Tauri backend) -- run the
   // scripted design-verification walkthrough instead. Press D to replay it.
