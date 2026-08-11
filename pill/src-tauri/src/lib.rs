@@ -25,6 +25,15 @@ fn cancel_dictation() {
     hook::cancel();
 }
 
+/// Lets the webview surface its own console into the terminal log. The pill runs
+/// in a frameless transparent window with no devtools open in normal use, so
+/// without this a frontend-side failure (like the capability bug that silently
+/// denied `listen()` and made the pill never appear) is invisible.
+#[tauri::command]
+fn frontend_log(message: String) {
+    eprintln!("[js] {message}");
+}
+
 #[cfg(target_os = "windows")]
 fn harden_window(window: &tauri::WebviewWindow) {
     use windows::Win32::Foundation::HWND;
@@ -101,7 +110,7 @@ fn position_bottom_center(_window: &tauri::WebviewWindow) {}
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![set_click_through, cancel_dictation])
+        .invoke_handler(tauri::generate_handler![set_click_through, cancel_dictation, frontend_log])
         .setup(|app| {
             let window = app
                 .get_webview_window("pill")
@@ -110,9 +119,17 @@ pub fn run() {
             position_bottom_center(&window);
             window.show().ok();
 
+            // Defaults to system audio (WASAPI loopback) rather than mic: the mic
+            // path picks the OS default input device, which on this machine is a
+            // virtual "Steam Streaming Mic" that returns pure silence -- every
+            // transcription came back empty until this was switched. Override with
+            // SIANG_SOURCE=mic / SIANG_TIER=0.6B.
+            let tier = std::env::var("SIANG_TIER").unwrap_or_else(|_| "1.7B".to_string());
+            let source = std::env::var("SIANG_SOURCE").unwrap_or_else(|_| "system".to_string());
+
             // Relative to pill/src-tauri (this process's cwd under `tauri dev`/the
             // built exe's directory): ../../m1_spike is siang/m1_spike.
-            hook::install(app.handle().clone(), "../../m1_spike".to_string(), "1.7B".to_string(), "mic".to_string());
+            hook::install(app.handle().clone(), "../../m1_spike".to_string(), tier, source);
 
             Ok(())
         })

@@ -58,8 +58,14 @@ function setClickThrough(ignore) {
 
 let mutedTimer = null;
 
+// Set once the Tauri bridge is up (see below) so state changes are visible in
+// the terminal log -- proves the UI actually transitioned, not just that an
+// event was received.
+window.__siangLog = null;
+
 function setState(state) {
   pill.dataset.state = state;
+  if (window.__siangLog) window.__siangLog(`pill state -> ${state}`);
   // Click-through only while idle/hidden/listening-with-no-interaction-needed;
   // interactive once there's a cancel button or text to click (§8.2 Interaction).
   setClickThrough(state === "hidden" || state === "arming" || state === "listening" || state === "muted");
@@ -77,9 +83,13 @@ window.siangPill = {
   listening() {
     setState("listening");
     clearTimeout(mutedTimer);
-    mutedTimer = setTimeout(() => {
-      if (pill.dataset.state === "listening") setState("muted");
-    }, 1500);
+    // The "No audio detected" state is only meaningful once something actually
+    // feeds real audio levels via pushWaveformFrame(). Nothing does yet (the
+    // sidecar doesn't stream RMS during a hold), so arming this timer on a bare
+    // listening() made the pill claim "No audio detected" during every single
+    // dictation -- including ones that transcribed fine. Re-enable this the
+    // moment a real RMS feed exists, keyed off that feed going quiet, not off
+    // the mere absence of a feed.
   },
   /** rms in [0,1] for one 40ms frame -- shift the bar strip left, push new bar right. */
   pushWaveformFrame(rms) {
@@ -170,18 +180,31 @@ if (window.__TAURI__) {
   // Real backend attached (hook.rs + the ASR sidecar) -- drive the pill from
   // actual recording state, not the demo. No auto-cycle, no D-key demo here;
   // this is the real app.
+  // Mirror the webview's console into the terminal -- this window has no
+  // devtools in normal use, so without it frontend failures are invisible.
+  const log = (msg) => {
+    console.log(msg);
+    window.__TAURI__.core.invoke("frontend_log", { message: msg }).catch(() => {});
+  };
+  window.__siangLog = log;
+  window.addEventListener("error", (e) => log(`UNCAUGHT ERROR: ${e.message} @ ${e.filename}:${e.lineno}`));
+  log("frontend booted, wiring real event listeners");
+
   const { listen } = window.__TAURI__.event;
   const wire = (name, handler) =>
     listen(name, (e) => {
-      console.log(`[siang] received ${name}`, e.payload);
+      log(`received ${name} ${e.payload === undefined ? "" : JSON.stringify(e.payload)}`);
       handler(e);
-    });
+    }).then(
+      () => log(`listener attached: ${name}`),
+      (err) => log(`FAILED to attach listener ${name}: ${err}`),
+    );
+
   wire("siang-listening", () => window.siangPill.listening());
   wire("siang-processing", () => window.siangPill.processing());
   wire("siang-success", (e) => window.siangPill.success(e.payload));
   wire("siang-error", (e) => window.siangPill.error(e.payload));
   wire("siang-hidden", () => window.siangPill.hide());
-  console.log("[siang] real event listeners attached");
 } else {
   // Previewed standalone in a plain browser tab (no Tauri backend) -- run the
   // scripted design-verification walkthrough instead. Press D to replay it.
