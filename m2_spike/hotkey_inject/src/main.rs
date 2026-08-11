@@ -32,10 +32,14 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
+mod sidecar;
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use sidecar::Sidecar;
 
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
@@ -53,7 +57,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetMessageW,
     GetWindowRect, GetWindowTextW, IsWindowVisible, RegisterClassW, SetCursorPos,
-    SetForegroundWindow, SetWindowsHookExW, ShowWindow, TranslateMessage, CW_USEDEFAULT, HHOOK,
+    SetWindowsHookExW, ShowWindow, TranslateMessage, CW_USEDEFAULT, HHOOK,
     KBDLLHOOKSTRUCT, MSG, SW_SHOW, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WNDCLASSW,
     WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
@@ -70,6 +74,11 @@ static LAST_RCONTROL_DOWN_MS: AtomicU32 = AtomicU32::new(0);
 // happened -- purely for the diagnostic gap logging below.
 static HOLD_STARTED_AT_MS: AtomicU32 = AtomicU32::new(0);
 static LAST_STOP_AT_MS: AtomicU32 = AtomicU32::new(0);
+
+// Set once in main() before the hook is installed. None means no sidecar was
+// wired up (e.g. Python isn't available) -- falls back to the alternating test
+// payloads so the hotkey/injection mechanism can still be exercised on its own.
+static SIDECAR: Mutex<Option<Sidecar>> = Mutex::new(None);
 
 // Kept process-relative so we don't need a real clock in the hook callback path.
 static START: Mutex<Option<Instant>> = Mutex::new(None);
@@ -106,6 +115,42 @@ fn next_payload() -> &'static str {
     PAYLOADS[i % PAYLOADS.len()]
 }
 
+/// Real recording start: tell the sidecar to start capturing mic audio. Runs on
+/// its own thread since writing to the child's stdin, while normally fast, must
+/// never risk blocking the LL hook callback.
+fn sidecar_notify_start() {
+    std::thread::spawn(|| {
+        if let Some(sc) = SIDECAR.lock().unwrap().as_mut() {
+            sc.start();
+        }
+    });
+}
+
+/// Real recording stop: get the actual transcription from the sidecar and inject
+/// it. Falls back to the alternating test payload if there's no sidecar wired up
+/// or it failed to respond, so the hotkey/injection mechanism alone can still be
+/// exercised without Python running (PRD §10.3: no failure should be silent).
+fn sidecar_notify_stop_and_inject() {
+    std::thread::spawn(|| {
+        let text = SIDECAR.lock().unwrap().as_mut().and_then(Sidecar::stop_and_get_text);
+        let text = match text {
+            Some(t) if !t.trim().is_empty() => t,
+            Some(_) => {
+                eprintln!("[inject] sidecar returned an empty transcription (silence during the hold?) -- nothing to inject");
+                return;
+            }
+            None => {
+                eprintln!("[inject] no sidecar response -- falling back to the test payload");
+                next_payload().to_string()
+            }
+        };
+        match inject_text(&text) {
+            Ok(elapsed) => eprintln!("[inject] OK  {:>4}ms  {:?}", elapsed.as_millis(), text),
+            Err(e) => eprintln!("[inject] FAILED: {e}"),
+        }
+    });
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
@@ -122,6 +167,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     let gap = if last_stop == 0 { None } else { Some(t.saturating_sub(last_stop)) };
                     eprintln!("[hotkey] push-to-talk: recording START  (gap since last stop: {gap:?} ms)");
                     beep_start();
+                    sidecar_notify_start();
                 }
             } else if msg == WM_KEYUP {
                 let release_t = now_ms();
@@ -139,7 +185,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                         let held_for = t.saturating_sub(HOLD_STARTED_AT_MS.load(Ordering::SeqCst));
                         eprintln!("[hotkey] push-to-talk: recording STOP -> injecting  (held for {held_for} ms)");
                         beep_stop();
-                        spawn_injection();
+                        sidecar_notify_stop_and_inject();
                     }
                 });
             }
@@ -152,29 +198,17 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 if now_recording {
                     eprintln!("[hotkey] toggle: recording START");
                     beep_start();
+                    sidecar_notify_start();
                 } else {
                     eprintln!("[hotkey] toggle: recording STOP -> injecting");
                     beep_stop();
-                    spawn_injection();
+                    sidecar_notify_stop_and_inject();
                 }
                 LAST_RSHIFT_TAP_MS.store(0, Ordering::SeqCst);
             }
         }
     }
     CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam)
-}
-
-fn spawn_injection() {
-    // Must not block the hook callback -- Windows silently detaches a LL hook
-    // that takes too long to return, so the actual clipboard+paste work runs
-    // on its own thread.
-    std::thread::spawn(|| {
-        let text = next_payload();
-        match inject_text(text) {
-            Ok(elapsed) => eprintln!("[inject] OK  {:>4}ms  {:?}", elapsed.as_millis(), text),
-            Err(e) => eprintln!("[inject] FAILED: {e}"),
-        }
-    });
 }
 
 /// §9.7 strategy A: save clipboard, set new text, synthetic Ctrl+V, restore clipboard.
@@ -512,6 +546,33 @@ fn main() -> windows::core::Result<()> {
         .position(|a| a == "--simulate-after-ms")
         .and_then(|pos| args.get(pos + 1))
         .and_then(|v| v.parse().ok());
+
+    let no_sidecar = args.iter().any(|a| a == "--no-sidecar");
+    let sidecar_cwd = args
+        .iter()
+        .position(|a| a == "--sidecar-cwd")
+        .and_then(|pos| args.get(pos + 1))
+        .cloned()
+        .unwrap_or_else(|| "../../m1_spike".to_string());
+    let tier = args
+        .iter()
+        .position(|a| a == "--tier")
+        .and_then(|pos| args.get(pos + 1))
+        .cloned()
+        .unwrap_or_else(|| "0.6B".to_string());
+
+    if no_sidecar {
+        eprintln!("[hotkey] --no-sidecar: hotkey+injection only, alternating test payload on release");
+    } else {
+        eprintln!("[hotkey] spawning ASR sidecar (cwd={sidecar_cwd}, tier={tier})...");
+        match Sidecar::spawn(&sidecar_cwd, &tier) {
+            Ok(sc) => *SIDECAR.lock().unwrap() = Some(sc),
+            Err(e) => {
+                eprintln!("[hotkey] failed to start sidecar ({e}) -- falling back to test payload on release");
+                eprintln!("[hotkey] (pass --sidecar-cwd <path to m1_spike> if it's not at ../../m1_spike, or --no-sidecar to silence this)");
+            }
+        }
+    }
 
     unsafe {
         let hinstance = GetModuleHandleW(None)?;
