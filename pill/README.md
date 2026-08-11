@@ -1,8 +1,9 @@
-# siang pill overlay
+# siang — the real app
 
-The pill overlay from PRD §8.2 — a frameless, transparent, always-on-top,
-non-activating Tauri window. Not wired to the real hotkey/ASR backend yet;
-this is the visual/interaction layer, built and verified standalone first.
+This is it: hold the hotkey, speak, release, get real text injected wherever
+you're focused. Not a demo, not a spike — hook.rs, sidecar.rs, and inject.rs
+here are the actual product path, merged in from the m2_spike/m1_spike
+de-risking work once each piece was independently verified.
 
 ## Run
 
@@ -11,39 +12,49 @@ npm install
 npm run tauri dev
 ```
 
-## Design verification without a screenshot channel
+First run is slow (ASR model load, ~7-50s depending on tier/cache) — watch
+the terminal for `[hook] sidecar ready`. Then: click into any real text
+field, **hold Right Ctrl**, speak, release. Or **double-tap Right Shift**
+to toggle instead of holding.
 
-This was built and checked without ever getting a real screenshot of it
-running (the dev environment it was built in couldn't composite the Browser
-pane, and a Tauri window is a native OS window regardless). Verified instead
-via:
-- `window.siangDemo.cycle()` (or press `D`) in a plain browser tab open on
-  `src/index.html` served over HTTP — runs a scripted walkthrough of every
-  state.
-- DOM/computed-style inspection (`getComputedStyle`, `matches()`,
-  `cssRules`) to confirm state-driven CSS actually applies, mixed Thai/English
-  text gets wrapped in the right font-stack span, and geometry transitions
-  hit their target values.
-- `cargo build` + actually launching `pill.exe` and checking its real window
-  bounds via UI Automation, which is what caught a real bug: the initial
-  window-centering math used the *idle* pill width (180px) instead of the
-  actual native window size (720px), and separately hit a coordinate-space
-  mismatch between `SPI_GETWORKAREA` and Tauri's own monitor API on a
-  4-monitor mixed-DPI setup. Fixed by using Tauri's `primary_monitor()`
-  consistently instead of mixing Win32 work-area queries with Tauri's own
-  physical-pixel APIs.
+Defaults to mic input, the 0.6B model tier. To change source/tier, edit the
+`hook::install(...)` call in `src-tauri/src/lib.rs` (not yet exposed as a
+runtime setting).
 
-**Multi-monitor/DPI positioning has not been visually confirmed** on hardware
-more usual than the 4-monitor mixed-scale-factor machine this was built on.
-If the pill doesn't land bottom-center of your primary display, that's the
-first thing to check in `src-tauri/src/lib.rs`'s `position_bottom_center()`.
+## What's real vs. what's still missing
 
-## What's not done yet
+**Real:** global push-to-talk/toggle hotkey, real mic (or `--source system`
+in the underlying sidecar — not yet exposed here), real Qwen3-ASR
+transcription, real clipboard+paste injection, real pill state driven by
+actual Tauri events (`siang-listening`/`siang-processing`/`siang-success`/
+`siang-error`/`siang-hidden`) — no hardcoded text anywhere in this path.
 
-- Not wired to `hotkey_inject.exe` / the ASR sidecar (`m2_spike/`, `m1_spike/`)
-  -- `window.siangPill` is the intended API surface for that; next step is
-  emitting Tauri events from Rust (recording state, live waveform RMS,
-  streamed committed/provisional text) instead of the JS-only demo harness.
-- Draggable repositioning exists (`data-tauri-drag-region`) but position
-  isn't persisted per display (§8.2 asks for persistence).
+**Missing, honestly:**
+- **No live partial text in the pill.** The sidecar protocol only returns a
+  transcription on STOP (see `m1_spike/siang_stream/sidecar.py`), so the pill
+  goes listening → processing → success/error, never shows streaming
+  committed/provisional text while you're still talking. The "transcribing"
+  state and mixed-script text rendering exist in the CSS/JS and are verified
+  to work (see below), but nothing feeds them live text yet — wiring that up
+  means extending the sidecar to emit periodic partial-decode lines during
+  the hold, not just a final one.
+- No live waveform feed either, for the same reason (no data source wired to
+  it yet) — the bars exist and animate correctly given real RMS values (demo
+  harness proves that), just nothing real pushes them during real dictation.
+- Multi-monitor/DPI window positioning is unconfirmed on real hardware beyond
+  the one 4-monitor mixed-DPI machine this was built on (see `git log` for
+  the centering bug that got caught and fixed there).
+- Tier/source/language aren't runtime-configurable; only via editing
+  `lib.rs`.
 - macOS not attempted.
+
+## Design/demo harness (not the product)
+
+`window.siangDemo.cycle()` (or press `D`) runs a scripted walkthrough of
+every pill state — but **only when there's no real Tauri backend attached**
+(e.g. `src/index.html` opened standalone in a browser tab). Inside the real
+app (`window.__TAURI__` present), the demo never runs automatically and `D`
+does nothing; the pill is driven exclusively by real events from `hook.rs`.
+This split is what let the CSS/JS get verified (mixed Thai/English rendering,
+state transitions, geometry) before real backend data existed, without that
+verification path leaking into the actual product behavior.

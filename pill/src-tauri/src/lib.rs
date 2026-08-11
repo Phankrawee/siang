@@ -4,6 +4,10 @@
 //! frontend can switch between idle (click-through) and interactive
 //! (transcribing -- click text to open transcript, click X to cancel) states.
 
+mod hook;
+mod inject;
+mod sidecar;
+
 use tauri::Manager;
 
 // The native window is always the full expanded size (tauri.conf.json) --
@@ -24,6 +28,11 @@ const TASKBAR_ALLOWANCE: f64 = 48.0;
 #[tauri::command]
 fn set_click_through(window: tauri::WebviewWindow, ignore: bool) -> Result<(), String> {
     window.set_ignore_cursor_events(ignore).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cancel_dictation() {
+    hook::cancel();
 }
 
 #[cfg(target_os = "windows")]
@@ -80,7 +89,7 @@ fn position_bottom_center(window: &tauri::WebviewWindow) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![set_click_through])
+        .invoke_handler(tauri::generate_handler![set_click_through, cancel_dictation])
         .setup(|app| {
             let window = app
                 .get_webview_window("pill")
@@ -88,6 +97,11 @@ pub fn run() {
             harden_window(&window);
             position_bottom_center(&window);
             window.show().ok();
+
+            // Relative to pill/src-tauri (this process's cwd under `tauri dev`/the
+            // built exe's directory): ../../m1_spike is siang/m1_spike.
+            hook::install(app.handle().clone(), "../../m1_spike".to_string(), "0.6B".to_string(), "mic".to_string());
+
             Ok(())
         })
         .run(tauri::generate_context!())

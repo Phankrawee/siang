@@ -100,7 +100,8 @@ window.siangPill = {
   processing() {
     setState("processing");
   },
-  success() {
+  success(injectedText) {
+    if (injectedText) console.log("[siang] injected:", injectedText);
     setState("success");
     setTimeout(() => setState("hidden"), 180);
   },
@@ -163,13 +164,23 @@ window.siangDemo = {
   set: (name, ...args) => window.siangPill[name]?.(...args),
 };
 
-window.addEventListener("keydown", (e) => {
-  if (e.key.toLowerCase() === "d") demoCycle();
-});
-
-// Start hidden; run the demo automatically when previewed standalone (no Tauri
-// backend attached) so opening the page shows something immediately.
 window.siangPill.hide();
-if (!window.__TAURI__) {
+
+if (window.__TAURI__) {
+  // Real backend attached (hook.rs + the ASR sidecar) -- drive the pill from
+  // actual recording state, not the demo. No auto-cycle, no D-key demo here;
+  // this is the real app.
+  const { listen } = window.__TAURI__.event;
+  listen("siang-listening", () => window.siangPill.listening());
+  listen("siang-processing", () => window.siangPill.processing());
+  listen("siang-success", (e) => window.siangPill.success(e.payload));
+  listen("siang-error", (e) => window.siangPill.error(e.payload));
+  listen("siang-hidden", () => window.siangPill.hide());
+} else {
+  // Previewed standalone in a plain browser tab (no Tauri backend) -- run the
+  // scripted design-verification walkthrough instead. Press D to replay it.
+  window.addEventListener("keydown", (e) => {
+    if (e.key.toLowerCase() === "d") demoCycle();
+  });
   demoCycle();
 }
