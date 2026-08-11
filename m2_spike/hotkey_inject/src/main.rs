@@ -61,11 +61,21 @@ use windows::core::w;
 static RECORDING: AtomicBool = AtomicBool::new(false);
 static PAYLOAD_INDEX: AtomicU32 = AtomicU32::new(0);
 static LAST_RSHIFT_TAP_MS: AtomicU32 = AtomicU32::new(0);
+// Timestamp of the most recent VK_RCONTROL keydown (including auto-repeat).
+// A pending key-up checks this after a short delay to tell "genuinely
+// released" apart from "release+press blip from a virtual/remote input path".
+static LAST_RCONTROL_DOWN_MS: AtomicU32 = AtomicU32::new(0);
 
 // Kept process-relative so we don't need a real clock in the hook callback path.
 static START: Mutex<Option<Instant>> = Mutex::new(None);
 
 const DOUBLE_TAP_WINDOW_MS: u32 = 400;
+// Some virtual/remote keyboard input (observed: a real-world case likely involving
+// Steam-style remote input passthrough) emulates a "held" key as repeated release+
+// press pairs rather than true OS auto-repeat -- each pair looks identical to a
+// real tap-and-release unless we bridge the gap. 80ms comfortably covers that
+// without adding perceptible latency to a genuine release.
+const RELEASE_DEBOUNCE_MS: u32 = 80;
 
 // Alternating test payloads: plain English, then Thai with combining vowels/tone
 // marks (PRD's own round-trip example strings, §7.1's FR-1.5 acceptance criterion).
@@ -90,14 +100,25 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
         if vk == VK_RCONTROL {
             if msg == WM_KEYDOWN {
+                LAST_RCONTROL_DOWN_MS.store(now_ms(), Ordering::SeqCst);
                 if !RECORDING.swap(true, Ordering::SeqCst) {
                     eprintln!("[hotkey] push-to-talk: recording START");
                 }
             } else if msg == WM_KEYUP {
-                if RECORDING.swap(false, Ordering::SeqCst) {
-                    eprintln!("[hotkey] push-to-talk: recording STOP -> injecting");
-                    spawn_injection();
-                }
+                let release_t = now_ms();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(RELEASE_DEBOUNCE_MS as u64));
+                    if LAST_RCONTROL_DOWN_MS.load(Ordering::SeqCst) > release_t {
+                        // A new keydown arrived after this keyup -- was a repeat/remote-input
+                        // blip, not a real release. Still recording; do nothing.
+                        eprintln!("[hotkey] (debounced a release+press blip, still recording)");
+                        return;
+                    }
+                    if RECORDING.swap(false, Ordering::SeqCst) {
+                        eprintln!("[hotkey] push-to-talk: recording STOP -> injecting");
+                        spawn_injection();
+                    }
+                });
             }
         } else if vk == VK_RSHIFT && msg == WM_KEYDOWN {
             let t = now_ms();
