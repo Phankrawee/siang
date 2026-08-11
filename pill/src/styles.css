@@ -1,20 +1,20 @@
-/* Design tokens -- PRD §8.4, verbatim */
+/* Design tokens -- PRD §8.4 */
 :root {
   --bg-base: #0e0e10;
   --bg-elevated: #17171a;
-  --bg-overlay: rgba(20, 20, 22, 0.72);
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --text-primary: #f5f5f7;
+  --bg-overlay: rgba(14, 14, 16, 0.85);
+  --border-subtle: rgba(255, 255, 255, 0.12);
+  --text-primary: #ffffff;
   --text-secondary: #a1a1a8;
   --text-tertiary: #6e6e76;
-  --accent: #6e7bff;
-  --accent-muted: rgba(110, 123, 255, 0.16);
+  --accent: #ffffff;
+  --accent-muted: rgba(255, 255, 255, 0.2);
   --success: #34c77b;
   --warning: #e5a23d;
   --error: #e5484d;
   --radius-pill: 22px;
   --radius-card: 12px;
-  --radius-expanded: 16px; /* §8.2: expanded-with-text state uses 16px, not --radius-card */
+  --radius-expanded: 16px;
   --dur-fast: 120ms;
   --dur-base: 180ms;
   --ease: cubic-bezier(0.32, 0.72, 0, 1);
@@ -33,9 +33,6 @@ body {
   background: transparent;
   overflow: hidden;
   font-family: -apple-system, "SF Pro", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  /* This page is previewed standalone in a regular browser too (for design
-     iteration); the demo harness below fakes a dark backdrop there. In the
-     real Tauri window the body stays transparent and the desktop shows through. */
 }
 
 /* ================= THE PILL ================= */
@@ -47,17 +44,19 @@ body {
   transform: translate(-50%, 0) scale(1);
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 14px;
-  width: 180px;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
+  width: 270px;
   height: 44px;
   border-radius: var(--radius-pill);
   background: var(--bg-overlay);
   backdrop-filter: blur(20px) saturate(1.3);
   -webkit-backdrop-filter: blur(20px) saturate(1.3);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
   overflow: hidden;
+  -webkit-app-region: drag;
   transition:
     width var(--dur-base) var(--ease),
     height var(--dur-base) var(--ease),
@@ -67,8 +66,6 @@ body {
     background-color var(--dur-base) var(--ease);
 }
 
-/* Click-through vs interactive is enforced natively (set_ignore_cursor_events),
-   this is just the visual cue that matches: no pointer affordances while idle. */
 .pill[data-state="hidden"] {
   opacity: 0;
   pointer-events: none;
@@ -94,14 +91,15 @@ body {
   opacity: 1;
 }
 
+/* Keep pill compact (never show large transcript box) */
 .pill[data-state="transcribing"],
 .pill[data-state="processing"] {
   opacity: 1;
-  width: var(--expanded-width, 480px);
-  height: var(--expanded-height, 64px);
-  border-radius: var(--radius-expanded);
-  align-items: flex-start;
-  padding: 14px 16px;
+  width: 270px;
+  height: 44px;
+  border-radius: var(--radius-pill);
+  align-items: center;
+  padding: 0 10px;
 }
 
 .pill[data-state="success"] {
@@ -114,8 +112,227 @@ body {
 
 .pill[data-state="error"] {
   background: #3a1d1d;
-  width: var(--expanded-width, 420px);
+  width: 280px;
   height: 44px;
+}
+
+/* ================= ICON BUTTONS & CONTROLS ================= */
+
+.left-controls,
+.right-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  z-index: 2;
+  -webkit-app-region: no-drag;
+}
+
+.pill-icon-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-size: 13px;
+  padding: 4px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 120ms ease, opacity 120ms ease;
+  line-height: 1;
+}
+
+.pill-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.pill-icon-btn.chevron {
+  font-size: 9px;
+  padding: 4px 3px;
+  color: var(--text-secondary);
+}
+.pill-icon-btn.chevron:hover {
+  color: var(--text-primary);
+}
+
+.pill-icon-btn.interval-btn {
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  padding: 3px 6px;
+  background: rgba(255, 255, 255, 0.06);
+}
+.pill-icon-btn.interval-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--text-primary);
+}
+
+/* ================= DEVICE SELECTOR MENU ================= */
+
+.device-menu {
+  position: absolute;
+  left: calc(50% - 130px);
+  bottom: 58px;
+  width: 230px;
+  background: rgba(18, 18, 22, 0.95);
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  padding: 8px;
+  z-index: 100;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.device-menu.interval-menu {
+  left: auto;
+  right: calc(50% - 130px);
+  width: 180px;
+}
+
+.device-menu.hidden {
+  display: none;
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.menu-header {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-tertiary);
+  padding: 4px 8px 6px 8px;
+}
+
+.device-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.device-item:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.device-item.active {
+  background: rgba(255, 255, 255, 0.15);
+  font-weight: 500;
+}
+
+.device-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.device-item .check {
+  font-size: 12px;
+  color: var(--success);
+}
+
+/* ================= TRANSCRIBED TEXT POPUP WINDOW ================= */
+
+.transcript-popup {
+  position: absolute;
+  left: 50%;
+  bottom: 60px;
+  transform: translateX(-50%);
+  width: 440px;
+  height: 280px;
+  max-height: 320px;
+  background: rgba(14, 14, 16, 0.96);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-expanded);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 200;
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.transcript-popup.hidden {
+  display: none;
+  opacity: 0;
+  transform: translate(-50%, 8px);
+}
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  flex-shrink: 0; /* Sticky fixed header */
+  height: 42px;
+}
+
+.popup-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.popup-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.popup-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.popup-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: var(--text-primary);
+}
+
+.popup-btn.close {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.popup-content {
+  padding: 14px;
+  overflow-y: auto;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  flex: 1 1 auto;
+  min-height: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.empty-notice {
+  color: var(--text-tertiary);
+  font-style: italic;
+  text-align: center;
+  padding: 20px 0;
 }
 
 .pill[data-state="muted"] {
@@ -130,28 +347,22 @@ body {
   align-items: center;
   gap: 2px;
   height: 24px;
-  flex-shrink: 0;
-  transition: width var(--dur-base) var(--ease);
-}
-.pill[data-state="listening"] .waveform {
-  display: flex;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   justify-content: center;
 }
+.pill[data-state="listening"] .waveform,
 .pill[data-state="transcribing"] .waveform,
 .pill[data-state="processing"] .waveform {
   display: flex;
-  width: 48px;
-  height: 20px;
-  margin-top: 2px;
 }
 
 .bar {
   width: 3px;
   border-radius: 1.5px;
-  background: var(--accent);
+  background: #ffffff; /* Pure white bars */
   height: 4px;
-  transition: height 60ms linear;
+  transition: height 50ms linear;
 }
 
 /* ================= PROCESSING (indeterminate line) ================= */
@@ -292,25 +503,21 @@ body {
 /* ================= CANCEL BUTTON ================= */
 
 .cancel-btn {
-  display: none;
-  position: absolute;
-  top: 6px;
-  right: 8px;
-  width: 20px;
-  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: static;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   border: none;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
   color: var(--text-secondary);
-  font-size: 11px;
   cursor: pointer;
-  line-height: 1;
+  padding: 0;
+  transition: background 120ms ease, color 120ms ease;
 }
 .cancel-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.2);
   color: var(--text-primary);
-}
-.pill[data-state="transcribing"] .cancel-btn,
-.pill[data-state="processing"] .cancel-btn {
-  display: block;
 }

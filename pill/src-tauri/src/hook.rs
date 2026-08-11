@@ -42,10 +42,10 @@ fn now_ms() -> u32 {
     start.elapsed().as_millis() as u32
 }
 
-fn emit<P: Serialize + Clone>(event: &str, payload: P) {
+pub fn emit<P: Serialize + Clone>(event: &str, payload: P) {
     if let Some(app) = APP_HANDLE.get() {
         match app.emit(event, payload) {
-            Ok(()) => eprintln!("[hook] emitted {event}"),
+            Ok(()) => {}
             Err(e) => eprintln!("[hook] FAILED to emit {event}: {e}"),
         }
     } else {
@@ -53,18 +53,27 @@ fn emit<P: Serialize + Clone>(event: &str, payload: P) {
     }
 }
 
+fn is_ready() -> bool {
+    SIDECAR.lock().map(|g| g.is_some()).unwrap_or(false)
+}
+
 /// Real recording start: tell the sidecar to start capturing audio and let the
-/// pill UI know. Runs on its own thread -- stdin writes are normally fast but
-/// must never risk blocking the LL hook callback.
-fn on_start() {
+/// pill UI know. Returns false if sidecar is not ready yet.
+fn on_start() -> bool {
+    if !is_ready() {
+        RECORDING.store(false, Ordering::SeqCst);
+        emit("siang-error", "loading model".to_string());
+        return false;
+    }
     emit("siang-listening", ());
     std::thread::spawn(|| {
         if let Some(sc) = SIDECAR.lock().unwrap().as_mut() {
             sc.start();
         } else {
-            eprintln!("[hook] START but sidecar isn't up yet (still loading the model?)");
+            eprintln!("[hook] START but sidecar isn't up yet");
         }
     });
+    true
 }
 
 /// Real recording stop: get the actual transcription from the sidecar and
@@ -77,7 +86,7 @@ fn on_stop() {
         let mut guard = SIDECAR.lock().unwrap();
         let Some(sc) = guard.as_mut() else {
             drop(guard);
-            emit("siang-error", "No ASR sidecar running -- is the model still loading?".to_string());
+            emit("siang-error", "loading model".to_string());
             return;
         };
         let result = sc.stop_and_get_text();
@@ -110,9 +119,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             if msg == WM_KEYDOWN {
                 let t = now_ms();
                 LAST_RCONTROL_DOWN_MS.store(t, Ordering::SeqCst);
-                if !RECORDING.swap(true, Ordering::SeqCst) {
-                    HOLD_STARTED_AT_MS.store(t, Ordering::SeqCst);
-                    on_start();
+                if !RECORDING.load(Ordering::SeqCst) {
+                    if on_start() {
+                        RECORDING.store(true, Ordering::SeqCst);
+                        HOLD_STARTED_AT_MS.store(t, Ordering::SeqCst);
+                    }
                 }
             } else if msg == WM_KEYUP {
                 let release_t = now_ms();
@@ -132,10 +143,12 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             let last = LAST_RSHIFT_TAP_MS.swap(t, Ordering::SeqCst);
             if t.saturating_sub(last) <= DOUBLE_TAP_WINDOW_MS && last != 0 {
                 let now_recording = !RECORDING.load(Ordering::SeqCst);
-                RECORDING.store(now_recording, Ordering::SeqCst);
                 if now_recording {
-                    on_start();
+                    if on_start() {
+                        RECORDING.store(true, Ordering::SeqCst);
+                    }
                 } else {
+                    RECORDING.store(false, Ordering::SeqCst);
                     on_stop();
                 }
                 LAST_RSHIFT_TAP_MS.store(0, Ordering::SeqCst);
@@ -143,6 +156,14 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         }
     }
     CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam)
+}
+
+pub fn set_source(source: String) {
+    eprintln!("[hook] User changed audio input source to: {source}");
+}
+
+pub fn set_chunk_duration(duration: u64) {
+    eprintln!("[hook] User changed chunk transcribe interval to: {duration}s");
 }
 
 /// User clicked the pill's cancel button mid-dictation: stop the sidecar's

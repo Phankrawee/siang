@@ -34,6 +34,21 @@ fn frontend_log(message: String) {
     eprintln!("[js] {message}");
 }
 
+#[tauri::command]
+fn set_audio_source(source: String) {
+    hook::set_source(source);
+}
+
+#[tauri::command]
+fn set_chunk_duration(duration: u64) {
+    hook::set_chunk_duration(duration);
+}
+
+#[tauri::command]
+fn start_drag(window: tauri::WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
 #[cfg(target_os = "windows")]
 fn harden_window(window: &tauri::WebviewWindow) {
     use windows::Win32::Foundation::HWND;
@@ -74,7 +89,7 @@ fn position_bottom_center(window: &tauri::WebviewWindow) {
     };
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-    let size = window.inner_size().unwrap_or(tauri::PhysicalSize::new(720, 200));
+    let size = window.inner_size().unwrap_or(tauri::PhysicalSize::new(720, 420));
     let (win_w, win_h) = (size.width as f64, size.height as f64);
 
     let mut cursor = POINT::default();
@@ -110,7 +125,7 @@ fn position_bottom_center(_window: &tauri::WebviewWindow) {}
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![set_click_through, cancel_dictation, frontend_log])
+        .invoke_handler(tauri::generate_handler![set_click_through, cancel_dictation, frontend_log, set_audio_source, set_chunk_duration, start_drag])
         .setup(|app| {
             let window = app
                 .get_webview_window("pill")

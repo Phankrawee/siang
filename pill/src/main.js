@@ -5,13 +5,24 @@
 
 const pill = document.getElementById("pill");
 const waveform = document.getElementById("waveform");
-const committedEl = document.getElementById("committedText");
-const provisionalEl = document.getElementById("provisionalText");
 const errorEl = document.getElementById("errorText");
 const mutedLabelEl = document.getElementById("mutedLabel");
 const cancelBtn = document.getElementById("cancelBtn");
 
-const BAR_COUNT = 24;
+const chevronUpBtn = document.getElementById("chevronUpBtn");
+const micBtn = document.getElementById("micBtn");
+const deviceMenu = document.getElementById("deviceMenu");
+const deviceItems = document.querySelectorAll(".device-item");
+
+const transcriptBtn = document.getElementById("transcriptBtn");
+const transcriptPopup = document.getElementById("transcriptPopup");
+const closeTranscriptBtn = document.getElementById("closeTranscriptBtn");
+const copyTranscriptBtn = document.getElementById("copyTranscriptBtn");
+const popupTranscriptContent = document.getElementById("popupTranscriptContent");
+
+let fullTranscriptLog = "";
+
+const BAR_COUNT = 18;
 const bars = [];
 for (let i = 0; i < BAR_COUNT; i++) {
   const bar = document.createElement("div");
@@ -20,10 +31,7 @@ for (let i = 0; i < BAR_COUNT; i++) {
   bars.push(bar);
 }
 
-// Thai codepoint range check -- used to wrap Thai runs in .thai spans so they
-// get their own font stack / line-height (§8.2), since committed/provisional
-// text is frequently mixed-script within a single line rather than one
-// language per element.
+// Thai codepoint range check
 const THAI_RE = /[฀-๿]+/g;
 
 function renderMixedScript(container, text) {
@@ -47,7 +55,7 @@ function renderMixedScript(container, text) {
   }
 }
 
-let clickThroughState = null; // avoid redundant IPC calls
+let clickThroughState = null;
 function setClickThrough(ignore) {
   if (clickThroughState === ignore) return;
   clickThroughState = ignore;
@@ -57,21 +65,23 @@ function setClickThrough(ignore) {
 }
 
 let mutedTimer = null;
-
-// Set once the Tauri bridge is up (see below) so state changes are visible in
-// the terminal log -- proves the UI actually transitioned, not just that an
-// event was received.
 window.__siangLog = null;
 
 function setState(state) {
   pill.dataset.state = state;
   if (window.__siangLog) window.__siangLog(`pill state -> ${state}`);
-  // Click-through only while idle/hidden/listening-with-no-interaction-needed;
-  // interactive once there's a cancel button or text to click (§8.2 Interaction).
-  setClickThrough(state === "hidden" || state === "arming" || state === "listening" || state === "muted");
+  // Enable clicks (set_click_through(false)) whenever the pill is visible on screen
+  setClickThrough(state === "hidden");
 }
 
-/** Real API surface -- call these from Tauri event listeners once the backend emits them. */
+function appendToTranscript(text) {
+  if (!text) return;
+  fullTranscriptLog = text;
+  renderMixedScript(popupTranscriptContent, fullTranscriptLog);
+  popupTranscriptContent.scrollTop = popupTranscriptContent.scrollHeight;
+}
+
+/** Real API surface */
 window.siangPill = {
   hide() {
     clearTimeout(mutedTimer);
@@ -83,35 +93,41 @@ window.siangPill = {
   listening() {
     setState("listening");
     clearTimeout(mutedTimer);
-    // The "No audio detected" state is only meaningful once something actually
-    // feeds real audio levels via pushWaveformFrame(). Nothing does yet (the
-    // sidecar doesn't stream RMS during a hold), so arming this timer on a bare
-    // listening() made the pill claim "No audio detected" during every single
-    // dictation -- including ones that transcribed fine. Re-enable this the
-    // moment a real RMS feed exists, keyed off that feed going quiet, not off
-    // the mere absence of a feed.
   },
-  /** rms in [0,1] for one 40ms frame -- shift the bar strip left, push new bar right. */
+  /** rms in [0,1] for one 40ms frame -- scale bar heights with dynamic spectrum equalizer. */
   pushWaveformFrame(rms) {
     clearTimeout(mutedTimer);
     if (pill.dataset.state === "muted") setState("listening");
-    const h = Math.max(4, Math.min(24, Math.round(rms * 24)));
-    for (let i = 0; i < bars.length - 1; i++) {
-      bars[i].style.height = bars[i + 1].style.height || "4px";
+    const baseHeight = 4;
+    const maxHeight = 24;
+    const available = maxHeight - baseHeight;
+
+    const spectrumWeights = [
+      0.25, 0.40, 0.60, 0.75, 0.85, 0.95, 1.00, 0.90, 0.95,
+      0.95, 0.90, 1.00, 0.95, 0.85, 0.75, 0.60, 0.40, 0.25
+    ];
+
+    for (let i = 0; i < bars.length; i++) {
+      const weight = spectrumWeights[i] || 0.5;
+      const dynamicPulse = 0.85 + 0.3 * Math.sin(i * 1.8 + rms * 12);
+      const targetHeight = Math.round(baseHeight + rms * available * weight * dynamicPulse);
+      const clamped = Math.max(4, Math.min(24, targetHeight));
+      bars[i].style.height = `${clamped}px`;
     }
-    bars[bars.length - 1].style.height = `${h}px`;
   },
   transcribing(committed, provisional) {
     setState("transcribing");
-    renderMixedScript(committedEl, committed || "");
-    renderMixedScript(provisionalEl, provisional || "");
-    committedEl.appendChild(provisionalEl); // keep them adjacent, provisional after committed
+    const text = (committed || "") + (provisional || "");
+    if (text) appendToTranscript(text);
   },
   processing() {
     setState("processing");
   },
   success(injectedText) {
-    if (injectedText) console.log("[siang] injected:", injectedText);
+    if (injectedText) {
+      console.log("[siang] injected:", injectedText);
+      appendToTranscript(injectedText);
+    }
     setState("success");
     setTimeout(() => setState("hidden"), 180);
   },
@@ -123,6 +139,126 @@ window.siangPill = {
     }, 4000);
   },
 };
+
+// Toggle Device Selector Menu
+// Enable native window dragging when clicking & holding on pill background
+pill.addEventListener("mousedown", (e) => {
+  if (e.target.closest("button") || e.target.closest(".device-menu") || e.target.closest(".transcript-popup")) {
+    return;
+  }
+  if (window.__TAURI__ && window.__TAURI__.window) {
+    window.__TAURI__.window.getCurrentWindow().startDragging().catch(() => {});
+  }
+});
+
+chevronUpBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setClickThrough(false);
+  deviceMenu.classList.toggle("hidden");
+  if (!transcriptPopup.classList.contains("hidden")) transcriptPopup.classList.add("hidden");
+  if (intervalMenu && !intervalMenu.classList.contains("hidden")) intervalMenu.classList.add("hidden");
+});
+
+micBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setClickThrough(false);
+  deviceMenu.classList.toggle("hidden");
+  if (!transcriptPopup.classList.contains("hidden")) transcriptPopup.classList.add("hidden");
+  if (intervalMenu && !intervalMenu.classList.contains("hidden")) intervalMenu.classList.add("hidden");
+});
+
+// Device Selector Item Selection
+deviceItems.forEach((item) => {
+  item.addEventListener("click", () => {
+    deviceItems.forEach((i) => {
+      i.classList.remove("active");
+      const chk = i.querySelector(".check");
+      if (chk) chk.style.display = "none";
+    });
+    item.classList.add("active");
+    const check = item.querySelector(".check");
+    if (check) check.style.display = "inline";
+
+    const source = item.dataset.source;
+    if (window.__siangLog) window.__siangLog(`selected audio source: ${source}`);
+    if (window.__TAURI__) {
+      window.__TAURI__.core.invoke("set_audio_source", { source }).catch(() => {});
+    }
+    deviceMenu.classList.add("hidden");
+  });
+});
+
+// Interval Menu & Selector
+const intervalBtn = document.getElementById("intervalBtn");
+const intervalMenu = document.getElementById("intervalMenu");
+const intervalLabel = document.getElementById("intervalLabel");
+const intervalItems = document.querySelectorAll("#intervalList .device-item");
+
+intervalBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setClickThrough(false);
+  intervalMenu.classList.toggle("hidden");
+  if (!deviceMenu.classList.contains("hidden")) deviceMenu.classList.add("hidden");
+  if (!transcriptPopup.classList.contains("hidden")) transcriptPopup.classList.add("hidden");
+});
+
+intervalItems.forEach((item) => {
+  item.addEventListener("click", () => {
+    intervalItems.forEach((el) => {
+      el.classList.remove("active");
+      const check = el.querySelector(".check");
+      if (check) check.style.display = "none";
+    });
+    item.classList.add("active");
+    const check = item.querySelector(".check");
+    if (check) check.style.display = "inline";
+
+    const seconds = parseInt(item.dataset.interval, 10) || 30;
+    if (intervalLabel) intervalLabel.textContent = `${seconds}s`;
+    if (window.__siangLog) window.__siangLog(`selected chunk interval: ${seconds}s`);
+    intervalMenu.classList.add("hidden");
+
+    if (window.__TAURI__) {
+      window.__TAURI__.core.invoke("set_chunk_duration", { duration: seconds }).catch(() => {});
+    }
+  });
+});
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#deviceMenu") && !e.target.closest("#micBtn") && !e.target.closest("#chevronUpBtn")) {
+    deviceMenu?.classList.add("hidden");
+  }
+  if (!e.target.closest("#intervalMenu") && !e.target.closest("#intervalBtn")) {
+    intervalMenu?.classList.add("hidden");
+  }
+});
+
+// Toggle Transcript Window
+transcriptBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setClickThrough(false);
+  transcriptPopup.classList.toggle("hidden");
+  if (!deviceMenu.classList.contains("hidden")) deviceMenu.classList.add("hidden");
+  if (intervalMenu && !intervalMenu.classList.contains("hidden")) intervalMenu.classList.add("hidden");
+});
+
+closeTranscriptBtn?.addEventListener("click", () => {
+  transcriptPopup.classList.add("hidden");
+});
+
+const copyBtnText = document.getElementById("copyBtnText");
+
+copyTranscriptBtn?.addEventListener("click", () => {
+  const textToCopy = fullTranscriptLog.trim() || popupTranscriptContent?.innerText?.trim();
+  if (textToCopy) {
+    navigator.clipboard.writeText(textToCopy).then(() => {
+      if (copyBtnText) copyBtnText.textContent = "Copied!";
+      setTimeout(() => {
+        if (copyBtnText) copyBtnText.textContent = "Copy";
+      }, 1500);
+    }).catch(() => {});
+  }
+});
 
 cancelBtn.addEventListener("click", () => {
   if (window.__TAURI__) {
@@ -205,6 +341,8 @@ if (window.__TAURI__) {
   wire("siang-success", (e) => window.siangPill.success(e.payload));
   wire("siang-error", (e) => window.siangPill.error(e.payload));
   wire("siang-hidden", () => window.siangPill.hide());
+  wire("siang-chunk", (e) => window.siangPill.transcribing(e.payload, ""));
+  listen("siang-rms", (e) => window.siangPill.pushWaveformFrame(e.payload));
 } else {
   // Previewed standalone in a plain browser tab (no Tauri backend) -- run the
   // scripted design-verification walkthrough instead. Press D to replay it.

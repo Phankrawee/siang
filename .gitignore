@@ -8,3 +8,8 @@ models/
 hf_cache/
 m1_spike/fixtures/
 m1_spike/runs/
+m1_spike/transcripts/
+pill/src-tauri/target/
+pill/node_modules/
+pill/dist/
+.DS_Store

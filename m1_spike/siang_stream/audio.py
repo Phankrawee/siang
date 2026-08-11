@@ -37,6 +37,7 @@ class _BufferedStream:
         self.speech_active = False
         self.speech_onset_t = None
         self._silence_run_ms = 0.0
+        self.last_rms = 0.0
 
     def _resample(self, x: np.ndarray, native_sr: int) -> np.ndarray:
         if native_sr == TARGET_SR:
@@ -53,6 +54,7 @@ class _BufferedStream:
             self.buf = np.concatenate([self.buf, chunk16k])
 
         rms = float(np.sqrt(np.mean(chunk16k**2))) if len(chunk16k) else 0.0
+        self.last_rms = rms
         frame_ms = len(chunk16k) / TARGET_SR * 1000
         if rms >= self.vad.rms_threshold:
             self._silence_run_ms = 0.0

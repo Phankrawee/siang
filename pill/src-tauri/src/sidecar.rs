@@ -43,6 +43,25 @@ impl Sidecar {
             for line in BufReader::new(stdout).lines() {
                 match line {
                     Ok(l) => {
+                        let trimmed = l.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                            if let Some(kind) = v.get("type").and_then(|k| k.as_str()) {
+                                if kind == "rms" {
+                                    if let Some(rms) = v.get("rms").and_then(|r| r.as_f64()) {
+                                        crate::hook::emit("siang-rms", rms);
+                                    }
+                                    continue;
+                                } else if kind == "chunk" {
+                                    if let Some(text) = v.get("text").and_then(|t| t.as_str()) {
+                                        crate::hook::emit("siang-chunk", text);
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
                         if tx.send(l).is_err() {
                             break;
                         }
