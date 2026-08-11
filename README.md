@@ -37,6 +37,30 @@ Omit `--duration` to run interactively (press ENTER to stop). Add
 `--language Thai` to force language, or `--context "AEROTHAI, ADS-B"` to bias
 decoding toward dictionary terms.
 
+### System audio (`--source`)
+
+An early look at PRD §7.2/FR-2.1 (Capture Mode) — the real thing (transcript
+panel, export, `[You]`/`[Them]` UI) is scoped for M3; this just wires WASAPI
+loopback into the same single-stream pipeline to confirm it works before
+that's built.
+
+```bash
+python -m siang_stream.cli --tier 1.7B --source system --duration 15   # speaker output only
+python -m siang_stream.cli --tier 1.7B --source both --duration 15     # mic + system, independently
+```
+
+`--source system`/`both` uses `soundcard` for WASAPI loopback capture — no
+virtual audio device (BlackHole/VB-Cable) needed, matching FR-2.2. Stock
+`sounddevice`'s bundled PortAudio doesn't expose WASAPI's loopback flag on
+this machine, which is why this is a separate dependency rather than reusing
+`MicStream`'s backend.
+
+`--source both` runs two fully independent `StreamingSession`s (mic vs.
+system), not audio mixing — matching FR-2.1's "dual-channel, each transcribed
+independently" design. Both share the one loaded GPU model, so decode calls
+for the two sources queue behind each other rather than running concurrently;
+expect each source's effective decode interval to roughly double.
+
 ## Test fixtures
 
 No live mic input is available in an automated/headless run, so speech is

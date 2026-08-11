@@ -1,22 +1,30 @@
 """
-M1 headless spike CLI: mic -> streaming rolling-window decode -> stdout.
+M1 headless spike CLI: mic/system audio -> streaming rolling-window decode -> stdout.
 
 This is the PRD's M1 deliverable (§14): prove or kill the custom streaming
 layer's latency (R1) before any UI work happens. Not a product surface.
 
+--source system/both is an early look at PRD §7.2/FR-2.1 (Capture Mode) --
+that's properly scoped for M3 with its own transcript panel/export/etc.
+Here it's just wired into the same single-stream pipeline this spike already
+has, one independent StreamingSession per source, to sanity-check WASAPI
+loopback capture works at all before M3 builds the real thing.
+
 Usage:
     python -m siang_stream.cli --tier 1.7B --language th --duration 12
     python -m siang_stream.cli --tier 0.6B --context "AEROTHAI, ADS-B"
+    python -m siang_stream.cli --tier 1.7B --source both --duration 20
 """
 import argparse
 import json
 import sys
 import time
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from .asr_backend import TransformersCudaBackend
-from .audio import FileReplayStream, MicStream, VADConfig
+from .audio import FileReplayStream, MicStream, SystemAudioStream, VADConfig
 from .streaming import StreamingConfig, StreamingSession
 
 try:
@@ -29,6 +37,32 @@ except ImportError:
 
     def enter_pressed() -> bool:
         return False
+
+
+@dataclass
+class Source:
+    label: str
+    stream: object
+    session: StreamingSession
+    last_printed: str = ""
+    peak_buf_samples: int = 0
+
+
+def build_sources(args, backend, tokenizer, cfg) -> list:
+    def new_session():
+        return StreamingSession(backend, tokenizer, dictionary_context=args.context, language=args.language, config=cfg)
+
+    if args.input_wav:
+        if args.source != "mic":
+            raise SystemExit("--input-wav only replaces the mic source; use --source mic (the default) with it.")
+        return [Source("You", FileReplayStream(args.input_wav, vad=VADConfig()), new_session())]
+
+    sources = []
+    if args.source in ("mic", "both"):
+        sources.append(Source("You", MicStream(vad=VADConfig()), new_session()))
+    if args.source in ("system", "both"):
+        sources.append(Source("System", SystemAudioStream(vad=VADConfig()), new_session()))
+    return sources
 
 
 def main():
@@ -46,6 +80,14 @@ def main():
     p.add_argument("--agreement-depth", type=int, default=2)
     p.add_argument("--json-log", default=None, help="Path to dump per-decode-tick timing as JSON.")
     p.add_argument("--input-wav", default=None, help="Replay a WAV file at real-time pace instead of using the live mic.")
+    p.add_argument(
+        "--source",
+        choices=["mic", "system", "both"],
+        default="mic",
+        help="mic = microphone only (default). system = WASAPI loopback of speaker output, no "
+        "virtual cable needed (PRD FR-2.2). both = independent transcription of each, labeled "
+        "[You]/[System] -- matches FR-2.1's dual-channel design, not audio mixing.",
+    )
     args = p.parse_args()
 
     print(f"[siang-m1] loading Qwen3-ASR-{args.tier} on CUDA...", file=sys.stderr)
@@ -63,53 +105,65 @@ def main():
         silence_commit_ms=args.silence_commit_ms,
         agreement_depth=args.agreement_depth,
     )
-    session = StreamingSession(backend, tokenizer, dictionary_context=args.context, language=args.language, config=cfg)
 
+    sources = build_sources(args, backend, tokenizer, cfg)
+    multi = len(sources) > 1
+    for src in sources:
+        src.stream.start()
     if args.input_wav:
-        mic = FileReplayStream(args.input_wav, vad=VADConfig())
-        mic.start()
-        print(f"[siang-m1] replaying {args.input_wav} ({mic.duration_s():.1f}s) at real-time pace...", file=sys.stderr)
+        print(f"[siang-m1] replaying {args.input_wav} ({sources[0].stream.duration_s():.1f}s) at real-time pace...", file=sys.stderr)
     else:
-        mic = MicStream(vad=VADConfig())
-        mic.start()
-        print("[siang-m1] recording... speak now." + ("" if args.duration else " Press ENTER to stop."), file=sys.stderr)
+        labels = "+".join(s.label for s in sources)
+        print(f"[siang-m1] capturing [{labels}]..." + ("" if args.duration else " Press ENTER to stop."), file=sys.stderr)
+        if args.source in ("system", "both"):
+            print(
+                "[siang-m1] note: decode calls for multiple sources share one GPU model instance and "
+                "run one after another, not concurrently -- each source's effective decode interval "
+                "is roughly halved (or worse) in --source both vs a single source.",
+                file=sys.stderr,
+            )
 
     t_start = time.perf_counter()
-    last_printed = ""
-    peak_buf_samples = [0]
     try:
         while True:
-            mic.poll()
-            if mic.speech_active:
-                session.notify_speech_onset(mic.speech_onset_t)
-                session.notify_silence_ms(0)
-            else:
-                session.notify_silence_ms(mic._silence_run_ms)
+            any_live_change = False
+            for src in sources:
+                src.stream.poll()
+                if src.stream.speech_active:
+                    src.session.notify_speech_onset(src.stream.speech_onset_t)
+                    src.session.notify_silence_ms(0)
+                else:
+                    src.session.notify_silence_ms(src.stream._silence_run_ms)
 
-            buf = mic.snapshot()
-            session.tick(buf)
+                buf = src.stream.snapshot()
+                src.session.tick(buf)
 
-            # Every commit shrinks window_start_sample's *meaning* (it's an offset into
-            # `buf`) but not `buf` itself -- without this, mic.buf / the file-replay buffer
-            # grows for the entire session length even though committed audio is never
-            # decoded again. Trim it out here so peak memory is bounded by max-window-s
-            # (~1-2 MB), not by dictation length.
-            if session.window_start_sample > 0:
-                mic.reset_buffer_from(session.window_start_sample)
-                session.window_start_sample = 0
+                # See the M1 memory-bounding fix: trim committed audio out of the buffer
+                # right after each commit so peak memory doesn't grow with dictation length.
+                if src.session.window_start_sample > 0:
+                    src.stream.reset_buffer_from(src.session.window_start_sample)
+                    src.session.window_start_sample = 0
 
-            peak_buf_samples[0] = max(peak_buf_samples[0], len(buf))
+                src.peak_buf_samples = max(src.peak_buf_samples, len(buf))
 
-            live = session.committed_text + session.provisional_text
-            if live != last_printed:
-                sys.stdout.write("\r" + " " * len(last_printed) + "\r")
-                sys.stdout.write(live)
+                live = src.session.committed_text + src.session.provisional_text
+                if live != src.last_printed:
+                    src.last_printed = live
+                    any_live_change = True
+
+            if any_live_change:
+                if multi:
+                    for src in sources:
+                        sys.stdout.write(f"[{src.label}] {src.last_printed}\n")
+                else:
+                    line = sources[0].last_printed
+                    sys.stdout.write("\r" + " " * 200 + "\r")
+                    sys.stdout.write(line)
                 sys.stdout.flush()
-                last_printed = live
 
             if args.duration is not None and (time.perf_counter() - t_start) >= args.duration:
                 break
-            if args.input_wav and mic.is_exhausted():
+            if args.input_wav and sources[0].stream.is_exhausted():
                 break
             if args.duration is None and not args.input_wav and enter_pressed():
                 break
@@ -118,36 +172,49 @@ def main():
     except KeyboardInterrupt:
         pass
 
-    mic.stop()
-    open_tail_audio = mic.snapshot()  # only the still-open window; prior segments already committed
-    print("\n[siang-m1] finalizing open-tail decode...", file=sys.stderr)
-    final_text = session.finalize(open_tail_audio)
+    for src in sources:
+        src.stream.stop()
 
-    print("\n=== STREAMED (preview) ===")
-    print(session.committed_text + session.provisional_text)
-    print("\n=== FINAL (offline re-decode, this is what would be injected) ===")
-    print(final_text)
+    print("\n[siang-m1] finalizing open-tail decode(s)...", file=sys.stderr)
+    finals = {}
+    for src in sources:
+        open_tail_audio = src.stream.snapshot()  # only the still-open window; prior segments already committed
+        finals[src.label] = src.session.finalize(open_tail_audio)
 
-    print(
-        f"\n[siang-m1] decodes={session.decode_count} dropped_ticks={session.dropped_ticks} "
-        f"first_partial_ms={session.first_partial_latency_ms} "
-        f"peak_buf_s={peak_buf_samples[0]/16000:.1f} (bounded by --max-window-s={args.max_window_s})",
-        file=sys.stderr,
-    )
+    for src in sources:
+        print(f"\n=== {src.label} STREAMED (preview) ===")
+        print(src.session.committed_text + src.session.provisional_text)
+        print(f"\n=== {src.label} FINAL (offline re-decode, this is what would be injected) ===")
+        print(finals[src.label])
+
+    for src in sources:
+        print(
+            f"[siang-m1] [{src.label}] decodes={src.session.decode_count} dropped_ticks={src.session.dropped_ticks} "
+            f"first_partial_ms={src.session.first_partial_latency_ms} "
+            f"peak_buf_s={src.peak_buf_samples/16000:.1f} (bounded by --max-window-s={args.max_window_s})",
+            file=sys.stderr,
+        )
 
     if args.json_log:
         log = {
             "tier": args.tier,
             "load_ms": backend.load_ms,
             "vram_mb": backend.vram_mb(),
-            "first_partial_latency_ms": session.first_partial_latency_ms,
-            "decode_count": session.decode_count,
-            "dropped_ticks": session.dropped_ticks,
-            "streamed_text": session.committed_text + session.provisional_text,
-            "final_text": final_text,
-            "events": [
-                {"decode_ms": e.decode_ms, "hyp": e.hyp, "agreed_len": e.agreed_len} for e in session.events
-            ],
+            "source": args.source,
+            "sources": {
+                src.label: {
+                    "first_partial_latency_ms": src.session.first_partial_latency_ms,
+                    "decode_count": src.session.decode_count,
+                    "dropped_ticks": src.session.dropped_ticks,
+                    "peak_buf_s": src.peak_buf_samples / 16000,
+                    "streamed_text": src.session.committed_text + src.session.provisional_text,
+                    "final_text": finals[src.label],
+                    "events": [
+                        {"decode_ms": e.decode_ms, "hyp": e.hyp, "agreed_len": e.agreed_len} for e in src.session.events
+                    ],
+                }
+                for src in sources
+            },
         }
         with open(args.json_log, "w", encoding="utf-8") as f:
             json.dump(log, f, ensure_ascii=False, indent=2)

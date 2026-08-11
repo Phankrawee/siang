@@ -1,4 +1,5 @@
 qwen-asr
 sounddevice
+soundcard
 onnxruntime
 numpy
