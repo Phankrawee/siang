@@ -1,0 +1,495 @@
+//! PRD R4 spike: hotkey capture + text injection as direct platform bindings,
+//! standalone -- no Tauri. Answers "does this even work reliably" before the
+//! bigger Tauri shell build (§9.6/§9.7, R4's mitigation).
+//!
+//! Modes:
+//!   hotkey_inject.exe
+//!       Installs a WH_KEYBOARD_LL hook. Hold Right Ctrl = push-to-talk;
+//!       double-tap Right Shift = toggle. On release/toggle-off, injects a
+//!       test payload (alternating English/Thai) into whatever window has
+//!       focus, via clipboard+synthetic-paste (§9.7 strategy A).
+//!
+//!   hotkey_inject.exe --simulate-after-ms 1500
+//!       Same as above, but after installing the hook this same process also
+//!       sends itself a synthetic Right Ctrl down+up via SendInput after the
+//!       given delay -- global LL hooks see synthetic SendInput events same
+//!       as real ones, so this end-to-ends the whole path with no human at
+//!       the keyboard. Useful for scripted testing: launch this, focus
+//!       Notepad, and it self-triggers.
+//!
+//!   hotkey_inject.exe --test-inject "<text>"
+//!       Skips the hook entirely; just runs the clipboard+paste injection
+//!       once against the current foreground window and exits. Fastest way
+//!       to test the injection path (incl. Thai round-trip) in isolation.
+//!
+//!   hotkey_inject.exe --focus-click-inject "<window title substring>" "<text>"
+//!       For scripted testing without a human at the keyboard: finds a window
+//!       by title substring, sends a real synthetic mouse click into it (not
+//!       SetForegroundWindow -- Windows' foreground-lock protection silently
+//!       ignores that API when called from an unrelated process with no
+//!       recent input association; a genuine click is treated as real input
+//!       and actually changes focus), then runs the injection.
+
+#![allow(unsafe_op_in_unsafe_fn)]
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+    MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_CONTROL, VK_RCONTROL, VK_RSHIFT, VK_V,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetMessageW,
+    GetWindowRect, GetWindowTextW, IsWindowVisible, RegisterClassW, SetCursorPos,
+    SetForegroundWindow, SetWindowsHookExW, ShowWindow, TranslateMessage, CW_USEDEFAULT, HHOOK,
+    KBDLLHOOKSTRUCT, MSG, SW_SHOW, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WNDCLASSW,
+    WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+};
+use windows::core::w;
+
+static RECORDING: AtomicBool = AtomicBool::new(false);
+static PAYLOAD_INDEX: AtomicU32 = AtomicU32::new(0);
+static LAST_RSHIFT_TAP_MS: AtomicU32 = AtomicU32::new(0);
+
+// Kept process-relative so we don't need a real clock in the hook callback path.
+static START: Mutex<Option<Instant>> = Mutex::new(None);
+
+const DOUBLE_TAP_WINDOW_MS: u32 = 400;
+
+// Alternating test payloads: plain English, then Thai with combining vowels/tone
+// marks (PRD's own round-trip example strings, §7.1's FR-1.5 acceptance criterion).
+const PAYLOADS: [&str; 2] = ["the ADS-B feed is dropping packets", "เชี่ยวชาญ ก็ได้"];
+
+fn now_ms() -> u32 {
+    let mut guard = START.lock().unwrap();
+    let start = guard.get_or_insert_with(Instant::now);
+    start.elapsed().as_millis() as u32
+}
+
+fn next_payload() -> &'static str {
+    let i = PAYLOAD_INDEX.fetch_add(1, Ordering::SeqCst) as usize;
+    PAYLOADS[i % PAYLOADS.len()]
+}
+
+unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let vk = VIRTUAL_KEY(kb.vkCode as u16);
+        let msg = wparam.0 as u32;
+
+        if vk == VK_RCONTROL {
+            if msg == WM_KEYDOWN {
+                if !RECORDING.swap(true, Ordering::SeqCst) {
+                    eprintln!("[hotkey] push-to-talk: recording START");
+                }
+            } else if msg == WM_KEYUP {
+                if RECORDING.swap(false, Ordering::SeqCst) {
+                    eprintln!("[hotkey] push-to-talk: recording STOP -> injecting");
+                    spawn_injection();
+                }
+            }
+        } else if vk == VK_RSHIFT && msg == WM_KEYDOWN {
+            let t = now_ms();
+            let last = LAST_RSHIFT_TAP_MS.swap(t, Ordering::SeqCst);
+            if t.saturating_sub(last) <= DOUBLE_TAP_WINDOW_MS && last != 0 {
+                let now_recording = !RECORDING.load(Ordering::SeqCst);
+                RECORDING.store(now_recording, Ordering::SeqCst);
+                if now_recording {
+                    eprintln!("[hotkey] toggle: recording START");
+                } else {
+                    eprintln!("[hotkey] toggle: recording STOP -> injecting");
+                    spawn_injection();
+                }
+                LAST_RSHIFT_TAP_MS.store(0, Ordering::SeqCst);
+            }
+        }
+    }
+    CallNextHookEx(HHOOK(std::ptr::null_mut()), code, wparam, lparam)
+}
+
+fn spawn_injection() {
+    // Must not block the hook callback -- Windows silently detaches a LL hook
+    // that takes too long to return, so the actual clipboard+paste work runs
+    // on its own thread.
+    std::thread::spawn(|| {
+        let text = next_payload();
+        match inject_text(text) {
+            Ok(elapsed) => eprintln!("[inject] OK  {:>4}ms  {:?}", elapsed.as_millis(), text),
+            Err(e) => eprintln!("[inject] FAILED: {e}"),
+        }
+    });
+}
+
+/// §9.7 strategy A: save clipboard, set new text, synthetic Ctrl+V, restore clipboard.
+fn inject_text(text: &str) -> windows::core::Result<Duration> {
+    let t0 = Instant::now();
+    unsafe {
+        let saved = get_clipboard_text();
+
+        set_clipboard_text(text)?;
+        send_ctrl_v();
+        std::thread::sleep(Duration::from_millis(80)); // let the target app consume the paste
+
+        match saved {
+            Some(s) => {
+                set_clipboard_text(&s)?;
+            }
+            None => {
+                // Nothing to restore -- leave our text rather than risk an empty
+                // OpenClipboard/EmptyClipboard cycle racing the target app's own
+                // clipboard access right after the paste.
+            }
+        }
+    }
+    Ok(t0.elapsed())
+}
+
+unsafe fn get_clipboard_text() -> Option<String> {
+    if OpenClipboard(HWND(std::ptr::null_mut())).is_err() {
+        return None;
+    }
+    let result = (|| {
+        let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+        let ptr = GlobalLock(HGLOBAL(handle.0));
+        if ptr.is_null() {
+            return None;
+        }
+        let wide_ptr = ptr as *const u16;
+        let mut len = 0usize;
+        while *wide_ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(wide_ptr, len);
+        let s = String::from_utf16_lossy(slice);
+        let _ = GlobalUnlock(HGLOBAL(handle.0));
+        Some(s)
+    })();
+    let _ = CloseClipboard();
+    result
+}
+
+unsafe fn set_clipboard_text(text: &str) -> windows::core::Result<()> {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+
+    let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes)?;
+    let ptr = GlobalLock(hmem);
+    if ptr.is_null() {
+        return Err(windows::core::Error::from_win32());
+    }
+    std::ptr::copy_nonoverlapping(wide.as_ptr() as *const c_void, ptr, bytes);
+    let _ = GlobalUnlock(hmem);
+
+    OpenClipboard(HWND(std::ptr::null_mut()))?;
+    let _ = EmptyClipboard();
+    SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(hmem.0))?;
+    let _ = CloseClipboard();
+    Ok(())
+}
+
+fn key_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+unsafe fn send_ctrl_v() {
+    let inputs = [
+        key_input(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
+        key_input(VK_V, KEYBD_EVENT_FLAGS(0)),
+        key_input(VK_V, KEYEVENTF_KEYUP),
+        key_input(VK_CONTROL, KEYEVENTF_KEYUP),
+    ];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn mouse_input(flags: MOUSE_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// A real (SendInput-driven) left click at the given screen point. Distinct from
+/// SetForegroundWindow, which Windows silently ignores when the caller has no
+/// association with recent input -- this actually changes focus, the same way a
+/// human clicking the window would.
+unsafe fn click_at(x: i32, y: i32) {
+    let _ = SetCursorPos(x, y);
+    std::thread::sleep(Duration::from_millis(30));
+    let inputs = [mouse_input(MOUSEEVENTF_LEFTDOWN), mouse_input(MOUSEEVENTF_LEFTUP)];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+unsafe extern "system" fn enum_windows_proc(hwnd: windows::Win32::Foundation::HWND, lparam: LPARAM) -> windows::Win32::Foundation::BOOL {
+    let ctx = &mut *(lparam.0 as *mut FindWindowCtx);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return true.into();
+    }
+    let mut buf = [0u16; 512];
+    let len = GetWindowTextW(hwnd, &mut buf);
+    if len == 0 {
+        return true.into();
+    }
+    let title = String::from_utf16_lossy(&buf[..len as usize]);
+    if title.to_lowercase().contains(&ctx.needle) {
+        ctx.found = Some(hwnd);
+        return false.into(); // stop enumeration
+    }
+    true.into()
+}
+
+struct FindWindowCtx {
+    needle: String,
+    found: Option<windows::Win32::Foundation::HWND>,
+}
+
+fn find_window_by_title(substring: &str) -> Option<windows::Win32::Foundation::HWND> {
+    let mut ctx = FindWindowCtx { needle: substring.to_lowercase(), found: None };
+    unsafe {
+        let _ = EnumWindows(Some(enum_windows_proc), LPARAM(&mut ctx as *mut _ as isize));
+    }
+    ctx.found
+}
+
+/// Self-contained paste-mechanism test: creates our own tiny window with a plain
+/// Win32 EDIT control (no external app, no cross-process focus/tab-merging
+/// surprises like modern Notepad's single-instance tabbing), gives it real focus,
+/// runs the same clipboard+SendInput injection path used against any other app,
+/// and reads the result straight back via GetWindowTextW.
+unsafe extern "system" fn def_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn gui_selftest(text: &str) -> windows::core::Result<()> {
+    use std::sync::mpsc;
+    let (tx, rx) = mpsc::channel();
+
+    std::thread::spawn(move || unsafe {
+        let hinstance = GetModuleHandleW(None).unwrap();
+        let class_name = w!("SiangSelfTestWindow");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(def_wnd_proc),
+            hInstance: HINSTANCE(hinstance.0),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            class_name,
+            w!("Siang self-test window"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            500,
+            300,
+            None,
+            None,
+            HINSTANCE(hinstance.0),
+            None,
+        )
+        .unwrap();
+
+        let edit_hwnd = CreateWindowExW(
+            Default::default(),
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD | WS_VISIBLE | WS_BORDER,
+            10,
+            10,
+            460,
+            240,
+            hwnd,
+            None,
+            HINSTANCE(hinstance.0),
+            None,
+        )
+        .unwrap();
+
+        let _ = ShowWindow(hwnd, SW_SHOW);
+
+        // SetForegroundWindow is gated by which *process* is allowed to call it, not by
+        // window ownership -- creating this window ourselves does NOT exempt us, and
+        // the call is silently ignored here same as it was for the cross-process
+        // PowerShell attempt earlier. A real synthetic mouse click is what actually
+        // works (confirmed against Notepad): Windows treats SendInput-driven clicks as
+        // genuine input and activates whatever window is under them.
+        let mut rect = Default::default();
+        let _ = GetWindowRect(edit_hwnd, &mut rect);
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) / 2;
+        click_at(cx, cy);
+        let _ = SetFocus(edit_hwnd);
+
+        tx.send(edit_hwnd.0 as usize).unwrap(); // HWND isn't Send; ship the raw pointer value instead
+
+        // This thread's message loop must keep running for the synthetic Ctrl+V
+        // keystrokes (delivered via the system input queue) to actually reach the
+        // edit control -- SendInput alone doesn't deliver anything without a
+        // pump on the focused window's thread.
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).into() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+
+    let edit_hwnd = HWND(rx.recv().expect("test window thread failed to start") as *mut c_void);
+    std::thread::sleep(Duration::from_millis(150));
+
+    let elapsed = inject_text(text)?;
+    std::thread::sleep(Duration::from_millis(100));
+
+    let mut buf = [0u16; 4096];
+    let len = unsafe { GetWindowTextW(edit_hwnd, &mut buf) };
+    let readback = String::from_utf16_lossy(&buf[..len as usize]);
+
+    println!("[gui-selftest] injected in {}ms", elapsed.as_millis());
+    if readback == text {
+        println!("[gui-selftest] PASS  readback matches byte-for-byte ({} chars)", readback.chars().count());
+    } else {
+        println!("[gui-selftest] FAIL");
+        println!("[gui-selftest]   expected={text:?}");
+        println!("[gui-selftest]   actual  ={readback:?}");
+    }
+    Ok(())
+}
+
+fn focus_click_and_inject(title_substring: &str, text: &str) -> windows::core::Result<()> {
+    let hwnd = find_window_by_title(title_substring)
+        .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+    unsafe {
+        let mut rect = Default::default();
+        GetWindowRect(hwnd, &mut rect)?;
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) / 2;
+        eprintln!("[focus-click] clicking window {hwnd:?} at ({cx}, {cy})");
+        click_at(cx, cy);
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let elapsed = inject_text(text)?;
+    eprintln!("[focus-click] injected in {}ms", elapsed.as_millis());
+    Ok(())
+}
+
+unsafe fn send_rcontrol(down: bool) {
+    let flags = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
+    let inputs = [key_input(VK_RCONTROL, flags)];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn main() -> windows::core::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+
+    if let Some(pos) = args.iter().position(|a| a == "--gui-selftest") {
+        let text = args.get(pos + 1).map(String::as_str).unwrap_or(&PAYLOADS[1]);
+        return gui_selftest(text);
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--clipboard-roundtrip") {
+        let text = args.get(pos + 1).map(String::as_str).unwrap_or(&PAYLOADS[1]);
+        // Isolates the CF_UNICODETEXT encode/decode path from paste-into-app timing/focus
+        // concerns entirely -- no target window, no SendInput, just set_clipboard_text()
+        // immediately followed by get_clipboard_text() in the same process.
+        unsafe {
+            set_clipboard_text(text)?;
+        }
+        let readback = unsafe { get_clipboard_text() };
+        match readback {
+            Some(r) if r == text => {
+                println!("[roundtrip] PASS  {} bytes in, {} bytes out", text.len(), r.len());
+            }
+            Some(r) => {
+                println!("[roundtrip] FAIL  input={:?}  bytes={:?}", text, text.as_bytes());
+                println!("[roundtrip] FAIL  output={:?}  bytes={:?}", r, r.as_bytes());
+            }
+            None => println!("[roundtrip] FAIL  clipboard read returned nothing"),
+        }
+        return Ok(());
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--test-inject") {
+        let text = args.get(pos + 1).map(String::as_str).unwrap_or(&PAYLOADS[0]);
+        eprintln!("[test-inject] injecting into current foreground window: {text:?}");
+        let elapsed = inject_text(text)?;
+        eprintln!("[test-inject] done in {}ms", elapsed.as_millis());
+        return Ok(());
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--focus-click-inject") {
+        let title = args.get(pos + 1).expect("--focus-click-inject needs a title substring");
+        let text = args.get(pos + 2).map(String::as_str).unwrap_or(&PAYLOADS[0]);
+        focus_click_and_inject(title, text)?;
+        return Ok(());
+    }
+
+    let simulate_after_ms: Option<u64> = args
+        .iter()
+        .position(|a| a == "--simulate-after-ms")
+        .and_then(|pos| args.get(pos + 1))
+        .and_then(|v| v.parse().ok());
+
+    unsafe {
+        let hinstance = GetModuleHandleW(None)?;
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), HINSTANCE(hinstance.0), 0)?;
+        eprintln!("[hotkey] WH_KEYBOARD_LL installed. Hold Right Ctrl (push-to-talk) or double-tap Right Shift (toggle).");
+        eprintln!("[hotkey] Ctrl+C to exit.");
+
+        if let Some(ms) = simulate_after_ms {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(ms));
+                eprintln!("[simulate] sending synthetic Right Ctrl down+up (self-test, no human input)");
+                send_rcontrol(true);
+                std::thread::sleep(Duration::from_millis(300));
+                send_rcontrol(false);
+            });
+        }
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).into() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        let _ = windows::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx(hook);
+    }
+    Ok(())
+}
