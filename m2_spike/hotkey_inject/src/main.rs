@@ -43,6 +43,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Diagnostics::Debug::Beep;
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
@@ -65,6 +66,10 @@ static LAST_RSHIFT_TAP_MS: AtomicU32 = AtomicU32::new(0);
 // A pending key-up checks this after a short delay to tell "genuinely
 // released" apart from "release+press blip from a virtual/remote input path".
 static LAST_RCONTROL_DOWN_MS: AtomicU32 = AtomicU32::new(0);
+// When the current hold genuinely started, and when the last genuine stop
+// happened -- purely for the diagnostic gap logging below.
+static HOLD_STARTED_AT_MS: AtomicU32 = AtomicU32::new(0);
+static LAST_STOP_AT_MS: AtomicU32 = AtomicU32::new(0);
 
 // Kept process-relative so we don't need a real clock in the hook callback path.
 static START: Mutex<Option<Instant>> = Mutex::new(None);
@@ -73,9 +78,18 @@ const DOUBLE_TAP_WINDOW_MS: u32 = 400;
 // Some virtual/remote keyboard input (observed: a real-world case likely involving
 // Steam-style remote input passthrough) emulates a "held" key as repeated release+
 // press pairs rather than true OS auto-repeat -- each pair looks identical to a
-// real tap-and-release unless we bridge the gap. 80ms comfortably covers that
-// without adding perceptible latency to a genuine release.
-const RELEASE_DEBOUNCE_MS: u32 = 80;
+// real tap-and-release unless we bridge the gap. Bumped up from an initial 80ms,
+// which wasn't enough to bridge whatever gap this specific input path uses --
+// see the "[hotkey] gap since last stop" log line to measure the real value and
+// tune this further if 250ms still isn't enough.
+const RELEASE_DEBOUNCE_MS: u32 = 250;
+
+fn beep_start() {
+    std::thread::spawn(|| unsafe { let _ = Beep(880, 90); });
+}
+fn beep_stop() {
+    std::thread::spawn(|| unsafe { let _ = Beep(440, 130); });
+}
 
 // Alternating test payloads: plain English, then Thai with combining vowels/tone
 // marks (PRD's own round-trip example strings, §7.1's FR-1.5 acceptance criterion).
@@ -100,9 +114,14 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
         if vk == VK_RCONTROL {
             if msg == WM_KEYDOWN {
-                LAST_RCONTROL_DOWN_MS.store(now_ms(), Ordering::SeqCst);
+                let t = now_ms();
+                LAST_RCONTROL_DOWN_MS.store(t, Ordering::SeqCst);
                 if !RECORDING.swap(true, Ordering::SeqCst) {
-                    eprintln!("[hotkey] push-to-talk: recording START");
+                    HOLD_STARTED_AT_MS.store(t, Ordering::SeqCst);
+                    let last_stop = LAST_STOP_AT_MS.load(Ordering::SeqCst);
+                    let gap = if last_stop == 0 { None } else { Some(t.saturating_sub(last_stop)) };
+                    eprintln!("[hotkey] push-to-talk: recording START  (gap since last stop: {gap:?} ms)");
+                    beep_start();
                 }
             } else if msg == WM_KEYUP {
                 let release_t = now_ms();
@@ -115,7 +134,11 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                         return;
                     }
                     if RECORDING.swap(false, Ordering::SeqCst) {
-                        eprintln!("[hotkey] push-to-talk: recording STOP -> injecting");
+                        let t = now_ms();
+                        LAST_STOP_AT_MS.store(t, Ordering::SeqCst);
+                        let held_for = t.saturating_sub(HOLD_STARTED_AT_MS.load(Ordering::SeqCst));
+                        eprintln!("[hotkey] push-to-talk: recording STOP -> injecting  (held for {held_for} ms)");
+                        beep_stop();
                         spawn_injection();
                     }
                 });
@@ -128,8 +151,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 RECORDING.store(now_recording, Ordering::SeqCst);
                 if now_recording {
                     eprintln!("[hotkey] toggle: recording START");
+                    beep_start();
                 } else {
                     eprintln!("[hotkey] toggle: recording STOP -> injecting");
+                    beep_stop();
                     spawn_injection();
                 }
                 LAST_RSHIFT_TAP_MS.store(0, Ordering::SeqCst);
