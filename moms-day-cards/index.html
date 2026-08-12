@@ -1,0 +1,842 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#DDE1D4">
+<meta name="color-scheme" content="light only">
+<meta name="description" content="การ์ดวันแม่สำหรับแม่">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>การ์ดวันแม่</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23F4F2EA'/%3E%3Cg fill='%23fff' stroke='%23DAD8CC' stroke-width='.6'%3E%3Cellipse cx='16' cy='8' rx='4.4' ry='7'/%3E%3Cellipse cx='16' cy='24' rx='4.4' ry='7'/%3E%3Cellipse cx='8' cy='16' rx='7' ry='4.4'/%3E%3Cellipse cx='24' cy='16' rx='7' ry='4.4'/%3E%3C/g%3E%3Ccircle cx='16' cy='16' r='3.4' fill='%23E3B23C'/%3E%3C/svg%3E">
+
+<style>
+/* ── Palette ─────────────────────────────────────────────────────────
+   Pressed-botanical: aged cream paper, watercolour greens, jasmine
+   white and a warm ochre flower centre. Light only, on purpose.      */
+:root{
+  color-scheme:light;
+
+  --paper:#F5F3EB;          /* card stock */
+  --paper-edge:#E4E0D2;
+  --ground:#DDE1D4;         /* soft sage the cards rest on */
+  --ground-2:#CDD4C2;
+
+  --ink:#3A463B;            /* deep green-black for reading */
+  --ink-soft:#7E8A78;
+  --ink-title:#2C3B2F;
+
+  --leaf-dark:#2E5B34;
+  --leaf-mid:#407A43;
+  --leaf-light:#6FA05A;
+  --stem:#4C7A45;
+  --petal:#FFFFFF;
+  --petal-edge:#DCDACB;
+  --centre:#E3B23C;
+  --centre-deep:#C08E22;
+  --bud:#E9BEC2;
+
+  --shadow:rgba(58,70,59,.22);
+
+  /* paper grain, generated rather than shipped as an image */
+  --grain:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='180' height='180' filter='url(%23g)' opacity='0.42'/></svg>");
+}
+
+*,*::before,*::after{box-sizing:border-box}
+
+html,body{
+  margin:0;
+  height:100%;
+  overflow-x:hidden;              /* the page must never side-scroll */
+}
+
+body{
+  min-height:100svh;
+  background:
+    radial-gradient(130% 90% at 50% 0%, var(--ground) 0%, var(--ground-2) 100%);
+  color:var(--ink);
+  /* Thai first, then Latin — both fall back to whatever the phone ships */
+  font-family:"Noto Sans Thai UI","Noto Sans Thai","IBM Plex Sans Thai",
+              "Sarabun",Thonburi,"Leelawadee UI",Tahoma,
+              -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  -webkit-font-smoothing:antialiased;
+  -webkit-tap-highlight-color:transparent;
+  display:flex;
+  flex-direction:column;
+  overscroll-behavior-y:none;
+}
+
+/* Thai needs headroom for tone marks and looks wrong tracked out */
+:lang(th){letter-spacing:normal}
+
+/* ── Drifting jasmine petals ─────────────────────────────────────── */
+#petals{
+  position:fixed;
+  inset:0;
+  width:100%;
+  height:100%;
+  pointer-events:none;
+  z-index:0;
+}
+
+/* the SVG sprite sheet the cards draw their flowers from */
+.sprites{position:absolute;width:0;height:0;overflow:hidden}
+
+/* ── Layout shell ────────────────────────────────────────────────── */
+.shell{
+  position:relative;
+  z-index:1;
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  min-height:100svh;
+  padding-top:calc(env(safe-area-inset-top) + .6rem);
+  padding-bottom:calc(env(safe-area-inset-bottom) + .5rem);
+}
+
+header{
+  text-align:center;
+  padding:.2rem 1rem .1rem;
+  flex:0 0 auto;
+}
+header .eyebrow{
+  margin:0;
+  font-size:.95rem;
+  font-weight:600;
+  line-height:1.5;
+  color:var(--leaf-dark);
+}
+header .date{
+  margin:.15rem 0 0;
+  font-size:.74rem;
+  line-height:1.5;
+  color:var(--ink-soft);
+}
+
+/* ── Swipe track: native CSS scroll-snap, no gesture library ─────── */
+.track{
+  position:relative;          /* makes .track the offsetParent of .slot,
+                                 so slot.offsetLeft is a valid scrollLeft target */
+  flex:1 1 auto;
+  display:flex;
+  align-items:center;
+  overflow-x:auto;
+  overflow-y:hidden;
+  scroll-snap-type:x mandatory;
+  -webkit-overflow-scrolling:touch;
+  scrollbar-width:none;
+  scroll-behavior:smooth;
+  min-height:0;
+  /* commit to horizontal panning straight away, and keep the swipe from
+     turning into the browser's back-navigation gesture at either end */
+  touch-action:pan-x pinch-zoom;
+  overscroll-behavior-x:contain;
+}
+.track::-webkit-scrollbar{display:none}
+
+.slot{
+  flex:0 0 100%;
+  scroll-snap-align:center;
+  scroll-snap-stop:always;
+  display:grid;
+  place-items:center;
+  padding:.5rem 1rem;
+  min-height:0;
+}
+
+/* ── The card ────────────────────────────────────────────────────── */
+.card{
+  width:min(86vw,380px);
+  height:min(72svh,570px);
+  perspective:1400px;
+  cursor:pointer;
+  background:none;
+  border:0;
+  padding:0;
+  font:inherit;
+  color:inherit;
+  display:block;
+  transition:transform .18s ease;
+  /* the card must never swallow or hijack a swipe that starts on top of it */
+  touch-action:pan-x pinch-zoom;
+  user-select:none;
+  -webkit-user-select:none;
+}
+.card svg,.card img{
+  pointer-events:none;
+  -webkit-user-drag:none;
+}
+.card:active{transform:scale(.985)}
+.card:focus-visible{outline:3px solid var(--leaf-mid);outline-offset:6px;border-radius:20px}
+
+.inner{
+  position:relative;
+  width:100%;
+  height:100%;
+  transform-style:preserve-3d;
+  transition:transform .75s cubic-bezier(.4,.16,.2,1);
+  /* deliberately no will-change: five permanently composited 3D layers
+     make the swipe stutter on phones, and the flip is smooth without it */
+}
+.card.flipped .inner{transform:rotateY(180deg)}
+
+.face{
+  position:absolute;
+  inset:0;
+  backface-visibility:hidden;
+  -webkit-backface-visibility:hidden;
+  border-radius:18px;
+  background:var(--paper);
+  border:1px solid var(--paper-edge);
+  box-shadow:0 16px 38px -14px var(--shadow), 0 2px 5px -2px var(--shadow);
+  display:grid;
+  place-items:center;
+  padding:3.4rem 1.6rem 4rem;
+  text-align:center;
+  overflow:hidden;
+}
+.face.back{transform:rotateY(180deg)}
+
+/* the paper grain, laid over the card stock */
+.face::before{
+  content:"";
+  position:absolute;
+  inset:0;
+  background-image:var(--grain);
+  background-size:180px 180px;
+  opacity:.5;
+  mix-blend-mode:multiply;
+  pointer-events:none;
+}
+
+/* ── The jasmine corners ─────────────────────────────────────────── */
+.corner{
+  position:absolute;
+  pointer-events:none;
+  z-index:0;
+}
+.corner.tl{
+  top:0;
+  left:0;
+  width:52%;
+  transform-origin:top left;
+}
+.corner.br{
+  bottom:0;
+  right:0;
+  width:64%;
+  /* the same cluster turned around, so one drawing serves both corners */
+  transform:rotate(180deg);
+  transform-origin:center;
+}
+
+/* ── Card type ───────────────────────────────────────────────────── */
+.msg{
+  position:relative;
+  z-index:1;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:1rem;
+  min-height:0;
+  max-width:24ch;
+}
+
+.face .num{
+  position:absolute;
+  top:.9rem;
+  right:1.1rem;
+  z-index:1;
+  font-size:.68rem;
+  color:var(--ink-soft);
+  opacity:.8;
+  font-variant-numeric:tabular-nums;
+}
+
+.face h2{
+  margin:0;
+  font-size:clamp(1.5rem,6.6vw,2rem);
+  font-weight:600;
+  line-height:1.55;          /* room for Thai tone marks */
+  color:var(--ink-title);
+  text-wrap:balance;
+}
+.face p{
+  margin:0;
+  font-size:clamp(1rem,4.1vw,1.1rem);
+  line-height:1.85;          /* Thai reads badly when set tight */
+  color:var(--ink);
+  text-wrap:pretty;
+}
+.face .sig{
+  font-size:.98rem;
+  line-height:1.7;
+  color:var(--leaf-dark);
+}
+/* bottom-left, because the flower cluster owns the bottom-right and
+   grey text over white petals is unreadable */
+.face .flip-hint{
+  position:absolute;
+  bottom:1.15rem;
+  left:1.5rem;
+  z-index:2;
+  font-size:.72rem;
+  line-height:1.6;
+  color:var(--leaf-dark);
+  opacity:.75;
+}
+
+/* a sprig of leaves standing in for a rule between title and message */
+.rule{
+  display:block;
+  width:44px;
+  height:1px;
+  background:var(--leaf-light);
+  opacity:.7;
+  flex:0 0 auto;
+}
+
+/* ── Dots ────────────────────────────────────────────────────────── */
+.dots{
+  flex:0 0 auto;
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  gap:.15rem;
+  padding:.5rem 0 .1rem;
+}
+.dot{
+  /* 44px hit area around an 8px dot */
+  width:44px;height:44px;
+  border:0;background:none;padding:0;margin:0;
+  display:grid;place-items:center;
+  cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+}
+.dot::after{
+  content:"";
+  width:8px;height:8px;
+  border-radius:50%;
+  background:var(--leaf-light);
+  opacity:.55;
+  transition:transform .3s ease, background-color .3s ease, opacity .3s ease;
+}
+.dot[aria-current="true"]::after{
+  background:var(--leaf-dark);
+  opacity:1;
+  transform:scale(1.55);
+}
+
+/* ── The photograph, mounted like a print ────────────────────────── */
+.frame{
+  position:relative;
+  z-index:1;
+  margin:0;
+  width:min(80%,278px);
+  /* never taller than the card: let the print shrink and crop a little
+     rather than push its way off a short screen */
+  max-height:100%;
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  background:#FFFFFF;
+  padding:11px 11px 8px;
+  border:1px solid var(--paper-edge);
+  border-radius:3px;
+  box-shadow:0 12px 26px -12px var(--shadow), 0 2px 5px -3px var(--shadow);
+  transform:rotate(-1.6deg);   /* set down by hand, not by a machine */
+}
+.frame .shot{
+  aspect-ratio:3/4;
+  flex:0 1 auto;
+  min-height:0;
+  overflow:hidden;
+  background:var(--ground);
+}
+.frame img{
+  display:block;
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  object-position:center 30%;   /* keep her face in frame when cropping */
+}
+.frame figcaption{
+  padding-top:.55rem;
+  font-size:.8rem;
+  line-height:1.6;
+  color:var(--ink-soft);
+  text-align:center;
+}
+/* until photo.jpg is dropped in beside this file */
+.frame.missing img{display:none}
+.frame.missing .shot{
+  display:grid;
+  place-items:center;
+  border:1px dashed var(--leaf-light);
+  padding:1rem;
+}
+.frame.missing .shot::after{
+  content:"วางรูปไว้ข้างไฟล์นี้ ตั้งชื่อว่า photo.jpg";
+  font-size:.76rem;
+  line-height:1.7;
+  color:var(--ink-soft);
+  text-align:center;
+}
+/* the photo is the whole point of that face — no flowers competing */
+.face.photo .corner{display:none}
+
+/* ── First-time hint ─────────────────────────────────────────────── */
+.hint{
+  position:fixed;
+  left:50%;
+  top:calc(env(safe-area-inset-top) + 3.9rem);
+  transform:translateX(-50%);
+  z-index:3;
+  background:rgba(46,91,52,.92);
+  color:#F5F3EB;
+  font-size:.78rem;
+  line-height:1.6;
+  padding:.45rem .95rem;
+  border-radius:999px;
+  white-space:nowrap;
+  pointer-events:none;
+  transition:opacity .5s ease;
+  box-shadow:0 6px 18px -6px var(--shadow);
+}
+.hint.gone{opacity:0}
+
+#confetti{
+  position:fixed;
+  inset:0;
+  width:100%;
+  height:100%;
+  pointer-events:none;
+  z-index:5;
+}
+
+/* ── Landscape / short screens ───────────────────────────────────── */
+@media (max-height:520px){
+  header .date{display:none}
+  .card{height:min(78svh,300px);width:min(72vw,430px)}
+  .face{padding:1.6rem 1.4rem 2.4rem}
+  .face .flip-hint{bottom:.55rem;left:1.1rem}
+  /* On a short, wide card, sizing the art by width makes it tower over
+     the message. Drive it from the height instead and keep it a corner. */
+  .corner.tl{width:auto;height:40%}
+  .corner.br{width:auto;height:46%}
+  .frame{width:min(52%,210px)}
+  .hint{top:calc(env(safe-area-inset-top) + 2.6rem)}
+}
+
+/* ── Reduced motion ──────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce){
+  .inner{transition:none}
+  .track{scroll-behavior:auto}
+  .card:active{transform:none}
+  .btn:active{transform:none}
+  .dot::after{transition:none}
+}
+</style>
+</head>
+
+<body>
+<canvas id="petals" aria-hidden="true"></canvas>
+
+<!-- One jasmine cluster, drawn once and reused by every card corner. -->
+<svg class="sprites" aria-hidden="true" focusable="false">
+  <defs>
+    <!-- a single ovate leaf, growing upward from its stalk -->
+    <g id="leaf">
+      <path d="M0 0 C 9 -12 10 -31 0 -45 C -10 -31 -9 -12 0 0 Z"/>
+      <path d="M0 -3 L0 -41" stroke="#F5F3EB" stroke-width="1.1"
+            fill="none" opacity=".38" stroke-linecap="round"/>
+    </g>
+
+    <!-- five-petal jasmine bloom -->
+    <g id="flower">
+      <g fill="#FFFFFF" stroke="#DCDACB" stroke-width=".9">
+        <ellipse cx="0" cy="-9.5" rx="5.8" ry="9.4"/>
+        <ellipse cx="0" cy="-9.5" rx="5.8" ry="9.4" transform="rotate(72)"/>
+        <ellipse cx="0" cy="-9.5" rx="5.8" ry="9.4" transform="rotate(144)"/>
+        <ellipse cx="0" cy="-9.5" rx="5.8" ry="9.4" transform="rotate(216)"/>
+        <ellipse cx="0" cy="-9.5" rx="5.8" ry="9.4" transform="rotate(288)"/>
+      </g>
+      <circle r="3.7" fill="#E3B23C"/>
+      <circle r="1.5" fill="#C08E22"/>
+    </g>
+
+    <!-- an unopened bud on a short stalk -->
+    <g id="bud">
+      <path d="M0 0 L0 -9" stroke="#4C7A45" stroke-width="1.5"
+            fill="none" stroke-linecap="round"/>
+      <ellipse cx="0" cy="-13" rx="3.1" ry="6" fill="#FFFFFF"
+               stroke="#E9BEC2" stroke-width="1"/>
+    </g>
+
+    <!-- the corner arrangement itself, anchored at the top-left -->
+    <g id="cluster">
+      <!-- stems, laid down first so everything else sits over them -->
+      <g stroke="#4C7A45" stroke-width="1.7" fill="none"
+         stroke-linecap="round" opacity=".85">
+        <path d="M2 4 C 30 22 54 30 92 30"/>
+        <path d="M4 10 C 22 44 34 62 40 96"/>
+        <path d="M8 2 C 46 12 74 6 112 14"/>
+      </g>
+
+      <!-- leaves, darkest at the back -->
+      <g fill="#2E5B34">
+        <use href="#leaf" transform="translate(12 8) rotate(118) scale(1.15)"/>
+        <use href="#leaf" transform="translate(46 4) rotate(148) scale(1.02)"/>
+        <use href="#leaf" transform="translate(6 34) rotate(96) scale(.98)"/>
+      </g>
+      <g fill="#407A43">
+        <use href="#leaf" transform="translate(34 44) rotate(163) scale(.92)"/>
+        <use href="#leaf" transform="translate(68 22) rotate(127) scale(.88)"/>
+        <use href="#leaf" transform="translate(4 68) rotate(178) scale(.82)"/>
+        <use href="#leaf" transform="translate(92 10) rotate(142) scale(.74)"/>
+      </g>
+      <g fill="#6FA05A">
+        <use href="#leaf" transform="translate(56 60) rotate(196) scale(.78)"/>
+        <use href="#leaf" transform="translate(22 88) rotate(203) scale(.68)"/>
+        <use href="#leaf" transform="translate(108 30) rotate(155) scale(.6)"/>
+      </g>
+
+      <!-- buds tucked between the leaves -->
+      <g>
+        <use href="#bud" transform="translate(86 54) rotate(152) scale(1)"/>
+        <use href="#bud" transform="translate(30 74) rotate(192) scale(.9)"/>
+        <use href="#bud" transform="translate(104 18) rotate(140) scale(.8)"/>
+      </g>
+
+      <!-- open blooms on top -->
+      <use href="#flower" transform="translate(28 28) scale(1.2)"/>
+      <use href="#flower" transform="translate(62 12) scale(.92)"/>
+      <use href="#flower" transform="translate(10 56) scale(.88)"/>
+      <use href="#flower" transform="translate(50 46) scale(.72)"/>
+      <use href="#flower" transform="translate(80 34) scale(.62)"/>
+      <use href="#flower" transform="translate(14 96) scale(.55)"/>
+    </g>
+  </defs>
+</svg>
+
+<div class="shell">
+  <header>
+    <p class="eyebrow" lang="th">สุขสันต์วันแม่</p>
+    <p class="date" lang="th">12 สิงหาคม</p>
+  </header>
+
+  <main class="track" id="track" tabindex="-1" aria-label="การ์ดวันแม่ ปัดไปทางข้างเพื่อดูใบถัดไป"></main>
+
+  <nav class="dots" id="dots" aria-label="เลือกการ์ด"></nav>
+</div>
+
+<div class="hint" id="hint" lang="th">แตะการ์ด &nbsp;·&nbsp; ปัดเพื่อดูใบถัดไป</div>
+<canvas id="confetti" aria-hidden="true"></canvas>
+
+<script>
+/* ═══════════════════════════════════════════════════════════════════
+   EDIT ME — every word on the cards lives in this block.
+   ═══════════════════════════════════════════════════════════════════ */
+const CONFIG = {
+  // Who it's from. Left blank it signs off simply as "จากลูก".
+  from: "",
+  // The photograph on card 2. Either a file sitting beside this one,
+  // or a full data: URI if you'd rather keep everything in one file.
+  photo: "photo.jpg",
+  photoCaption: "แม่ของผม"
+};
+
+const CARDS = [
+  {
+    front: { title: "สุขสันต์วันแม่ครับ", body: "ขอให้แม่มีความสุขมาก ๆ" },
+    back:  { title: "", body: "การ์ดใบเล็ก ๆ<br>สำหรับคำที่ไม่ค่อยได้พูดออกไป" },
+    burst: true
+  },
+  {
+    front: { title: "Thank you", body: "ขอบคุณนะครับ<br>ที่เป็นแม่ของผม" },
+    back:  { photo: true }
+  },
+  {
+    front: { title: "", body: "ขอให้แม่ได้รับการดูแล<br>เท่ากับที่แม่ดูแลทุกคนเสมอมา" },
+    back:  { title: "สุขสันต์วันแม่", body: "", sig: true }
+  }
+];
+
+/* ── Build the cards ─────────────────────────────────────────────── */
+const track = document.getElementById("track");
+const dotsEl = document.getElementById("dots");
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const corners = `
+  <svg class="corner tl" viewBox="0 0 130 115" aria-hidden="true"><use href="#cluster"/></svg>
+  <svg class="corner br" viewBox="0 0 130 115" aria-hidden="true"><use href="#cluster"/></svg>`;
+
+CARDS.forEach((c, i) => {
+  const slot = document.createElement("div");
+  slot.className = "slot";
+
+  const sigLine = CONFIG.from
+    ? `<div class="sig" lang="th">ด้วยรัก, ${CONFIG.from}</div>`
+    : `<div class="sig" lang="th">ด้วยรัก จากลูก</div>`;
+
+  const photoBlock = () => `
+    <figure class="frame">
+      <div class="shot">
+        <img src="${CONFIG.photo}" alt="รูปแม่"
+             onerror="this.closest('.frame').classList.add('missing')">
+      </div>
+      ${CONFIG.photoCaption ? `<figcaption lang="th">${CONFIG.photoCaption}</figcaption>` : ""}
+    </figure>`;
+
+  const face = (f, isBack) => `
+    <div class="face${isBack ? " back" : ""}${f.photo ? " photo" : ""}">
+      ${f.photo ? "" : corners}
+      ${isBack ? "" : `<span class="num">${i + 1} / ${CARDS.length}</span>`}
+      ${f.photo ? photoBlock() : `
+      <div class="msg" lang="th">
+        ${f.title ? `<h2>${f.title}</h2>` : ""}
+        ${f.title && (f.body || f.sig) ? `<span class="rule" aria-hidden="true"></span>` : ""}
+        ${f.body ? `<p>${f.body}</p>` : ""}
+        ${f.sig ? sigLine : ""}
+      </div>`}
+      <span class="flip-hint" lang="th">${isBack ? "แตะเพื่อปิด" : "แตะเพื่อเปิด"}</span>
+    </div>`;
+
+  const btn = document.createElement("button");
+  btn.className = "card";
+  btn.type = "button";
+  btn.setAttribute("lang", "th");
+  btn.setAttribute("aria-label", `การ์ดใบที่ ${i + 1} จาก ${CARDS.length} แตะเพื่อพลิก`);
+  btn.innerHTML = `<div class="inner">${face(c.front, false)}${face(c.back, true)}</div>`;
+
+  // A swipe that starts on a card still ends in a click, which would flip the
+  // card the moment you tried to move to the next one. Treat the gesture as a
+  // tap only if the finger stayed put and the track didn't scroll under it.
+  let startX = 0, startY = 0, startScroll = 0, dragged = false;
+
+  btn.addEventListener("pointerdown", (e) => {
+    startX = e.clientX;
+    startY = e.clientY;
+    startScroll = track.scrollLeft;
+    dragged = false;
+  }, { passive: true });
+
+  btn.addEventListener("pointermove", (e) => {
+    if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) dragged = true;
+  }, { passive: true });
+
+  // the browser cancels the pointer as soon as it claims the gesture for scrolling
+  btn.addEventListener("pointercancel", () => { dragged = true; }, { passive: true });
+
+  btn.addEventListener("click", () => {
+    if (dragged || Math.abs(track.scrollLeft - startScroll) > 2) {
+      dragged = false;
+      return;
+    }
+    const opening = !btn.classList.contains("flipped");
+    btn.classList.toggle("flipped");
+    dismissHint();
+    if (opening && c.burst) burst();
+  });
+
+  slot.appendChild(btn);
+  track.appendChild(slot);
+
+  const dot = document.createElement("button");
+  dot.className = "dot";
+  dot.type = "button";
+  dot.setAttribute("aria-label", `ไปที่การ์ดใบที่ ${i + 1}`);
+  dot.addEventListener("click", () => {
+    track.scrollTo({ left: slot.offsetLeft, behavior: reduceMotion ? "instant" : "smooth" });
+  });
+  dotsEl.appendChild(dot);
+});
+
+const slots = [...track.querySelectorAll(".slot")];
+const dots = [...dotsEl.querySelectorAll(".dot")];
+
+/* ── Keep the dots in step with the scroll position ──────────────── */
+let ticking = false;
+function syncDots(){
+  const mid = track.scrollLeft + track.clientWidth / 2;
+  let active = 0, best = Infinity;
+  slots.forEach((s, i) => {
+    const d = Math.abs(s.offsetLeft + s.clientWidth / 2 - mid);
+    if (d < best) { best = d; active = i; }
+  });
+  dots.forEach((d, i) => d.setAttribute("aria-current", String(i === active)));
+}
+track.addEventListener("scroll", () => {
+  if (ticking) return;
+  ticking = true;
+  requestAnimationFrame(() => { syncDots(); ticking = false; });
+}, { passive: true });
+window.addEventListener("resize", syncDots);
+syncDots();
+
+/* ── Hint ────────────────────────────────────────────────────────── */
+const hintEl = document.getElementById("hint");
+let hintGone = false;
+function dismissHint(){
+  if (hintGone) return;
+  hintGone = true;
+  hintEl.classList.add("gone");
+  setTimeout(() => hintEl.remove(), 600);
+}
+track.addEventListener("scroll", dismissHint, { passive: true, once: true });
+setTimeout(dismissHint, 7000);
+
+/* ═══════════════════════════════════════════════════════════════════
+   Canvas: drifting petals and the confetti burst. Both are DPR-aware,
+   scale their particle count to the screen, pause when the tab is
+   hidden, and switch off entirely for reduced motion.
+   ═══════════════════════════════════════════════════════════════════ */
+function fitCanvas(cv){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = Math.floor(cv.clientWidth * dpr);
+  cv.height = Math.floor(cv.clientHeight * dpr);
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return ctx;
+}
+
+/* — petals — */
+const petalCv = document.getElementById("petals");
+let petalCtx = fitCanvas(petalCv);
+let petals = [];
+let petalRAF = null;
+
+function seedPetals(){
+  const area = petalCv.clientWidth * petalCv.clientHeight;
+  const n = Math.max(8, Math.min(26, Math.round(area / 32000)));
+  petals = Array.from({ length: n }, () => ({
+    x: Math.random() * petalCv.clientWidth,
+    y: Math.random() * petalCv.clientHeight,
+    r: 4 + Math.random() * 6,
+    sp: .16 + Math.random() * .38,
+    dx: (Math.random() - .5) * .3,
+    a: Math.random() * Math.PI * 2,
+    sw: .004 + Math.random() * .01,
+    op: .4 + Math.random() * .4
+  }));
+}
+
+function drawPetals(){
+  const w = petalCv.clientWidth, h = petalCv.clientHeight;
+  petalCtx.clearRect(0, 0, w, h);
+  for (const p of petals){
+    p.y += p.sp;
+    p.a += p.sw;
+    p.x += p.dx + Math.sin(p.a) * .35;
+    if (p.y - p.r > h){ p.y = -p.r; p.x = Math.random() * w; }
+    if (p.x < -20) p.x = w + 20;
+    if (p.x > w + 20) p.x = -20;
+
+    petalCtx.save();
+    petalCtx.translate(p.x, p.y);
+    petalCtx.rotate(p.a);
+    petalCtx.globalAlpha = p.op;
+    petalCtx.fillStyle = "#fff";
+    petalCtx.beginPath();
+    petalCtx.ellipse(0, 0, p.r * .62, p.r, 0, 0, Math.PI * 2);
+    petalCtx.fill();
+    petalCtx.restore();
+  }
+  petalRAF = requestAnimationFrame(drawPetals);
+}
+
+function startPetals(){
+  if (reduceMotion || petalRAF) return;
+  petalRAF = requestAnimationFrame(drawPetals);
+}
+function stopPetals(){
+  if (petalRAF){ cancelAnimationFrame(petalRAF); petalRAF = null; }
+}
+
+seedPetals();
+if (reduceMotion){
+  petalCtx.globalAlpha = .5;                 // one still frame instead of motion
+  for (const p of petals){
+    petalCtx.fillStyle = "#fff";
+    petalCtx.beginPath();
+    petalCtx.ellipse(p.x, p.y, p.r * .62, p.r, p.a, 0, Math.PI * 2);
+    petalCtx.fill();
+  }
+} else {
+  startPetals();
+}
+
+/* — confetti burst — */
+const confCv = document.getElementById("confetti");
+let confCtx = fitCanvas(confCv);
+let bits = [];
+let confRAF = null;
+const CONF_COLORS = ["#FFFFFF", "#E3B23C", "#6FA05A", "#407A43", "#E9BEC2"];
+
+function burst(){
+  if (reduceMotion) return;
+  const w = confCv.clientWidth, h = confCv.clientHeight;
+  const n = w < 420 ? 60 : 100;
+  for (let i = 0; i < n; i++){
+    bits.push({
+      x: w / 2 + (Math.random() - .5) * w * .35,
+      y: h * .48,
+      vx: (Math.random() - .5) * 7,
+      vy: -5 - Math.random() * 8,
+      g: .17 + Math.random() * .1,
+      s: 4 + Math.random() * 5,
+      a: Math.random() * Math.PI,
+      sp: (Math.random() - .5) * .28,
+      c: CONF_COLORS[(Math.random() * CONF_COLORS.length) | 0],
+      life: 1
+    });
+  }
+  if (!confRAF) confRAF = requestAnimationFrame(drawConfetti);
+}
+
+function drawConfetti(){
+  const w = confCv.clientWidth, h = confCv.clientHeight;
+  confCtx.clearRect(0, 0, w, h);
+  bits = bits.filter(b => b.life > 0 && b.y < h + 40);
+  for (const b of bits){
+    b.vy += b.g;
+    b.x += b.vx;
+    b.y += b.vy;
+    b.a += b.sp;
+    b.life -= .004;
+    confCtx.save();
+    confCtx.translate(b.x, b.y);
+    confCtx.rotate(b.a);
+    confCtx.globalAlpha = Math.max(0, Math.min(1, b.life));
+    confCtx.fillStyle = b.c;
+    confCtx.fillRect(-b.s / 2, -b.s / 4, b.s, b.s / 2);
+    confCtx.restore();
+  }
+  if (bits.length){
+    confRAF = requestAnimationFrame(drawConfetti);
+  } else {
+    confCtx.clearRect(0, 0, w, h);
+    confRAF = null;
+  }
+}
+
+/* — resize and battery friendliness — */
+let resizeTimer;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    petalCtx = fitCanvas(petalCv);
+    confCtx = fitCanvas(confCv);
+    seedPetals();
+  }, 150);
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden){ stopPetals(); }
+  else { startPetals(); }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+name: Deploy Mother's Day cards to GitHub Pages
+
+# Runs from the default branch only. The github-pages environment blocks
+# deployments from other branches by default, so a feature branch would
+# fail the protection rule rather than publish.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'moms-day-cards/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # enablement:true switches Pages on through the API using the
+      # workflow's own token, so the repo needs no manual setup first
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      # only the cards folder is published, not the rest of the repo
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./moms-day-cards
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
